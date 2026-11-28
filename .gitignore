@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Runtime / Local captures / Logs
+captures/
+debug/
+logs/
+runtime/
+install/
+*.log
+
+# OCR models (downloaded locally via setup script)
+assets/resource/model/ocr/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local packaged GUI / user config / AppleDouble
+mfa/
+config/
+._*

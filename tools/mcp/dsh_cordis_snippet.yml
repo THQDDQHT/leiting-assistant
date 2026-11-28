@@ -1,0 +1,15 @@
+# 将以下片段追加到你的 DeepSeek Harness (dsh) 配置文件：
+#   桌面端：C:\Users\HQD\.dsh\profiles\desktop\cordis.patch.yml
+#   无头端：C:\Users\HQD\.dsh\profiles\headless\cordis.patch.yml
+#
+# 先运行 tools\mcp\start_mcp.ps1 启动 http://127.0.0.1:8771/mcp，再重启 dsh 即可看到
+# mcp__leiting__* 工具集（与 m7a 的 8770 端口互不冲突）。
+
+- insert:
+    - id: mcp-leiting
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: leiting
+        transport: streamable-http
+        url: http://127.0.0.1:8771/mcp
+        toolCallTimeoutMs: 600000

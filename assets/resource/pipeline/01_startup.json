@@ -1,0 +1,100 @@
+{
+    "Task_StartupAndHome": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "startup_and_home",
+            "label": "启动游戏并到达首页"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "Startup_LaunchApp"
+        ],
+        "on_error": [
+            "Startup_ReportFailure"
+        ]
+    },
+    "Startup_LaunchApp": {
+        "recognition": "DirectHit",
+        "action": "StartApp",
+        "package": "com.a5game.ltzj.jj/com.cocos.game.AppActivity",
+        "post_delay": 4000,
+        "timeout": 40000,
+        "next": [
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_CumulativeLoginClaim",
+            "[JumpBack]Popup_CumulativeLoginClose",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Startup_EnterGame",
+            "Startup_VerifyHome"
+        ],
+        "on_error": [
+            "Startup_ReportFailure"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261127"
+        }
+    },
+    "Startup_EnterGame": {
+        "recognition": "OCR",
+        "expected": "点击立即启航|立即启航|进入游戏|开始游戏|点击屏幕继续",
+        "roi": [120, 760, 480, 420],
+        "action": "Click",
+        "post_delay": 3000,
+        "timeout": 60000,
+        "next": [
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_CumulativeLoginClaim",
+            "[JumpBack]Popup_CumulativeLoginClose",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Startup_VerifyHome"
+        ],
+        "on_error": [
+            "Startup_ReportFailure"
+        ]
+    },
+    "Startup_VerifyHome": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [350, 1080, 370, 190],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "Startup_Finish"
+        ]
+    },
+    "Startup_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "startup_and_home",
+            "label": "启动游戏并到达首页",
+            "message": "已成功进入游戏首页"
+        }
+    },
+    "Startup_ReportFailure": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_failed",
+            "task_name": "startup_and_home",
+            "label": "启动游戏并到达首页",
+            "message": "启动游戏或进入首页失败，请检查 APP 包名及登录状态。"
+        }
+    }
+}

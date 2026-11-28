@@ -1,0 +1,1169 @@
+{
+    "interface_version": 2,
+    "name": "leiting-assistant",
+    "label": "雷霆战机：集结 自动化助手",
+    "description": "面向 Windows + MuMu 模拟器 12（720×1280 竖屏）的《雷霆战机：集结》安卓 APP 全功能自动化助手，基于 MaaFramework v5 + Python AgentServer。",
+    "license": "MIT",
+    "version": "0.1.0",
+    "welcome": [
+        "欢迎使用雷霆战机助手（MaaFramework v5）！",
+        "请确保 MuMu 模拟器 12 已设置为竖屏 720×1280（DPI 240），并已用安卓官方 APP 扫码登录。",
+        "首次运行建议先选用「零氪安全验证」预设，观察无误后再开启买体力、超限 MAX 等消耗钻石选项。"
+    ],
+    "controller": [
+        {
+            "name": "MuMu12",
+            "label": "MuMu 模拟器 12（推荐 720×1280 竖屏）",
+            "description": "Windows 端 MuMu 12 安卓控制器，自动缩放短边至 720px，支持后台高速截屏与触控。",
+            "type": "Adb",
+            "display_short_side": 720
+        }
+    ],
+    "resource": [
+        {
+            "name": "official_android",
+            "label": "官方安卓 APP（与微信小游戏互通）",
+            "description": "使用 720×1280 竖屏原生 OCR 与极简图标资源包。",
+            "path": [
+                "./resource"
+            ]
+        }
+    ],
+    "agent": {
+        "child_exec": "./.venv/Scripts/python.exe",
+        "child_args": [
+            "./agent/main.py"
+        ]
+    },
+    "group": [
+        {
+            "name": "unattended",
+            "label": "无人值守与托管",
+            "description": "启动游戏、登录过期扫码提醒、汇总战报推送。"
+        },
+        {
+            "name": "daily",
+            "label": "基础日常一条龙",
+            "description": "商城、星际探索、好友体力、钻石买体、免费夺宝、邮箱与活跃奖励。"
+        },
+        {
+            "name": "sweep",
+            "label": "全资源扫荡与战队",
+            "description": "英雄战神材料、自定义关卡、三大活动关卡、BOSS 模式与战队日常。"
+        },
+        {
+            "name": "warehouse",
+            "label": "仓库智能维护",
+            "description": "装备自动合成、经验材料整理与受白名单保护的安全出售。"
+        },
+        {
+            "name": "challenge",
+            "label": "挑战、无尽与巡航",
+            "description": "四星座超限模式、无尽世界竞赛与星域/深空巡航实时辅助战斗。"
+        }
+    ],
+    "global_option": [
+        "opt_vip_no_ads",
+        "opt_diamond_budget",
+        "opt_combat_mode",
+        "opt_webhook_url"
+    ],
+    "task": [
+        {
+            "name": "startup_and_home",
+            "label": "启动游戏并到达首页",
+            "entry": "Task_StartupAndHome",
+            "default_check": true,
+            "group": [
+                "unattended"
+            ],
+            "description": "拉起《雷霆战机：集结》APP，自动清理开屏公告/活动弹窗；若检测到登录过期扫码页则截屏通知提醒。",
+            "option": [
+                "opt_game_package"
+            ]
+        },
+        {
+            "name": "daily_shop_explore",
+            "label": "商城免费 & 星际探索",
+            "entry": "Task_ShopAndInterstellar",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "领取商城免费资源与免费礼包，收取星际探索收益并执行快速探索。"
+        },
+        {
+            "name": "daily_stamina_friends",
+            "label": "体力获取 & 好友收赠",
+            "entry": "Task_StaminaAndFriends",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "领取免费体力、好友一键收赠，并按配置带双帧价格核对购买当日钻石体力。",
+            "option": [
+                "opt_buy_stamina_mode"
+            ]
+        },
+        {
+            "name": "daily_treasure_hunt",
+            "label": "免费夺宝（宝箱与转盘）",
+            "entry": "Task_TreasureHunt",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "核对免费状态后领取免费宝箱与免费转盘（自动关闭「自动转盘」防止连扣钻）。"
+        },
+        {
+            "name": "warehouse_maintain",
+            "label": "仓库维护（装备合成与经验合成）",
+            "entry": "Task_WarehouseMaintain",
+            "default_check": true,
+            "group": [
+                "warehouse"
+            ],
+            "description": "自动执行装备合成与经验合成以释放背包空间；残骸出售默认关闭，仅在显式开启后按白名单执行。",
+            "option": [
+                "opt_warehouse_exp_synth",
+                "opt_warehouse_sale"
+            ]
+        },
+        {
+            "name": "sweep_hero_and_levels",
+            "label": "英雄材料 & 主线扫荡",
+            "entry": "Task_HeroAndLevelSweep",
+            "default_check": true,
+            "group": [
+                "sweep"
+            ],
+            "description": "动态扫描英雄快速扫荡列表并清完可用次数，或按自定义关卡计划扫荡。",
+            "option": [
+                "opt_sweep_strategy"
+            ]
+        },
+        {
+            "name": "sweep_events_and_boss",
+            "label": "三大活动关卡 & BOSS 模式",
+            "entry": "Task_EventsAndBoss",
+            "default_check": true,
+            "group": [
+                "sweep"
+            ],
+            "description": "自动扫荡陨石陷阱、激光迷宫、导弹猎场；BOSS 模式仅扫最高两档（噩梦每周 1 次 + 极难每日扫荡），跳过低档不浪费门票且严防溢出扣钻。"
+        },
+        {
+            "name": "team_daily",
+            "label": "战队日常（捐献与征讨）",
+            "entry": "Task_TeamDaily",
+            "default_check": false,
+            "group": [
+                "sweep"
+            ],
+            "description": "完成战队金币/可选钻石捐献、领取战队征讨伤害奖励与出击（当前账号未加入战队可关闭）。",
+            "option": [
+                "opt_team_diamond_donate"
+            ]
+        },
+        {
+            "name": "challenge_overlimit",
+            "label": "超限模式（四星座目标补满）",
+            "entry": "Task_OverlimitMode",
+            "default_check": true,
+            "group": [
+                "challenge"
+            ],
+            "description": "依次巡检天龙、白鸟、天马、仙女四站并补至目标槽位（默认 9/12），支持 200 钻 MAX 双帧确认购买。",
+            "option": [
+                "opt_overlimit_target",
+                "opt_overlimit_max_trial"
+            ]
+        },
+        {
+            "name": "challenge_endless",
+            "label": "无尽模式（仅好友竞赛）",
+            "entry": "Task_EndlessMode",
+            "default_check": true,
+            "group": [
+                "challenge"
+            ],
+            "description": "仅参加无尽好友竞赛（不打 PVP / 不进世界竞赛），支持自动在装备预设中换上本周 4 件超频装备（+60%×4）、买齐 6 个战前道具（含祝福与炽焰冲击）及最多 6 次 VIP 闪击。",
+            "option": [
+                "opt_endless_blitz",
+                "opt_endless_prep_items",
+                "opt_endless_equip_preset",
+                "opt_endless_runs"
+            ]
+        },
+        {
+            "name": "challenge_cruise",
+            "label": "星域巡航 & 深空巡航",
+            "entry": "Task_DeepSpaceCruise",
+            "default_check": false,
+            "group": [
+                "challenge"
+            ],
+            "description": "推进当期普通星域巡航并进入深空出击：按流派权重选方程 + 毫秒级视觉战斗辅助。",
+            "option": [
+                "opt_cruise_build",
+                "opt_cruise_allow_40_revive"
+            ]
+        },
+        {
+            "name": "yolo_auto_combat",
+            "label": "YOLO 实时弹幕避弹接管（独立战斗）",
+            "entry": "Task_YoloAutoCombat",
+            "default_check": false,
+            "group": [
+                "challenge"
+            ],
+            "description": "接管当前已进入的任意战斗局：在 RTX 5060 Ti 上以 30+ FPS 运行定制 YOLO11n 识别弹幕/激光/敌机/道具，并持续多点拖拽避弹与保命开盾。"
+        },
+        {
+            "name": "daily_mail_and_rewards",
+            "label": "邮箱、活跃度与日常领奖",
+            "entry": "Task_MailAndDailyRewards",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "一键领取邮箱附件、活跃任务、战令与首页可领取奖励。"
+        },
+        {
+            "name": "session_report",
+            "label": "生成战报并推送通知",
+            "entry": "Task_SessionReport",
+            "default_check": true,
+            "group": [
+                "unattended"
+            ],
+            "description": "汇总本次各模块完成状态与钻石支出明细，写入本地日志并发送到配置的 Webhook。"
+        }
+    ],
+    "option": {
+        "opt_vip_no_ads": {
+            "type": "switch",
+            "label": "VIP 免广告模式",
+            "description": "开启后点击广告奖励/复活直接核对结果，不等待 40 秒广告播放。",
+            "default_case": "on",
+            "cases": [
+                {
+                    "name": "on",
+                    "label": "开启（VIP 免广告）",
+                    "pipeline_override": {
+                        "Session_InitConfig": {
+                            "custom_action_param": {
+                                "vip_no_ads": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "off",
+                    "label": "关闭（普通等待广告）",
+                    "pipeline_override": {
+                        "Session_InitConfig": {
+                            "custom_action_param": {
+                                "vip_no_ads": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_diamond_budget": {
+            "type": "input",
+            "label": "全局钻石支出上限",
+            "description": "单次运行允许消耗的钻石总上限（默认 5000，足够买满体力与四站 MAX；填 0 表示严禁任何扣钻操作）。",
+            "inputs": [
+                {
+                    "name": "budget",
+                    "label": "最大钻石预算",
+                    "default": "5000",
+                    "pipeline_type": "int",
+                    "verify": "^[0-9]{1,5}$",
+                    "pattern_msg": "请输入 0 到 99999 之间的整数"
+                }
+            ],
+            "pipeline_override": {
+                "Session_InitDiamondBudget": {
+                    "custom_action_param": {
+                        "diamond_budget": "{budget}"
+                    }
+                }
+            }
+        },
+        "opt_combat_mode": {
+            "type": "select",
+            "label": "自动战斗避弹引擎",
+            "description": "控制超限模式、无尽手打及深空巡航的战斗走位方式：优先启用 GPU YOLO11n 实时识别弹幕避弹，也可切回经典左右横移。",
+            "default_case": "yolo_dodge",
+            "cases": [
+                {
+                    "name": "yolo_dodge",
+                    "label": "YOLO11n 实时弹幕识别避弹（GPU 推荐）",
+                    "pipeline_override": {
+                        "Session_InitCombatMode": {
+                            "custom_action_param": {
+                                "combat_mode": "yolo_dodge"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "classic_sweep",
+                    "label": "经典定时横移走位（兼容模式）",
+                    "pipeline_override": {
+                        "Session_InitCombatMode": {
+                            "custom_action_param": {
+                                "combat_mode": "classic_sweep"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_webhook_url": {
+            "type": "input",
+            "label": "消息推送 Webhook（可选）",
+            "description": "用于推送每日战报以及登录过期扫码提醒（支持企业微信/飞书/钉钉/通用 JSON Webhook，留空则仅写本地报告）。",
+            "inputs": [
+                {
+                    "name": "url",
+                    "label": "Webhook URL",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "Session_InitWebhook": {
+                    "custom_action_param": {
+                        "webhook_url": "{url}"
+                    }
+                }
+            }
+        },
+        "opt_game_package": {
+            "type": "input",
+            "label": "安卓 APP 包名/Activity",
+            "description": "已实测为官方安卓版包名 com.a5game.ltzj.jj/com.cocos.game.AppActivity。",
+            "inputs": [
+                {
+                    "name": "package",
+                    "label": "包名",
+                    "default": "com.a5game.ltzj.jj/com.cocos.game.AppActivity",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "Startup_LaunchApp": {
+                    "package": "{package}"
+                }
+            }
+        },
+        "opt_buy_stamina_mode": {
+            "type": "select",
+            "label": "钻石购买体力策略",
+            "description": "所有扣钻购买均强制经过双帧价格 OCR 确认与全局钻石预算拦截。",
+            "default_case": "buy_all",
+            "cases": [
+                {
+                    "name": "free_only",
+                    "label": "仅领免费体力（不花钻）",
+                    "pipeline_override": {
+                        "Stamina_BuyWithGuard": {
+                            "custom_action_param": {
+                                "action_kind": "stamina",
+                                "expected_costs": [
+                                    50,
+                                    100,
+                                    150,
+                                    200
+                                ],
+                                "context_roi": [
+                                    180,
+                                    270,
+                                    360,
+                                    90
+                                ],
+                                "price_roi": [
+                                    90,
+                                    735,
+                                    230,
+                                    85
+                                ],
+                                "count_roi": [
+                                    70,
+                                    685,
+                                    270,
+                                    55
+                                ],
+                                "buy_target": [
+                                    203,
+                                    776
+                                ],
+                                "required_keywords": [
+                                    "体力购买"
+                                ],
+                                "max_purchases": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "buy_two",
+                    "label": "购买前 2 次特惠体力",
+                    "pipeline_override": {
+                        "Stamina_BuyWithGuard": {
+                            "custom_action_param": {
+                                "action_kind": "stamina",
+                                "expected_costs": [
+                                    50,
+                                    100,
+                                    150,
+                                    200
+                                ],
+                                "context_roi": [
+                                    180,
+                                    270,
+                                    360,
+                                    90
+                                ],
+                                "price_roi": [
+                                    90,
+                                    735,
+                                    230,
+                                    85
+                                ],
+                                "count_roi": [
+                                    70,
+                                    685,
+                                    270,
+                                    55
+                                ],
+                                "buy_target": [
+                                    203,
+                                    776
+                                ],
+                                "required_keywords": [
+                                    "体力购买"
+                                ],
+                                "max_purchases": 2
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "buy_all",
+                    "label": "买满当日全部体力次数",
+                    "pipeline_override": {
+                        "Stamina_BuyWithGuard": {
+                            "custom_action_param": {
+                                "action_kind": "stamina",
+                                "expected_costs": [
+                                    50,
+                                    100,
+                                    150,
+                                    200
+                                ],
+                                "context_roi": [
+                                    180,
+                                    270,
+                                    360,
+                                    90
+                                ],
+                                "price_roi": [
+                                    90,
+                                    735,
+                                    230,
+                                    85
+                                ],
+                                "count_roi": [
+                                    70,
+                                    685,
+                                    270,
+                                    55
+                                ],
+                                "buy_target": [
+                                    203,
+                                    776
+                                ],
+                                "required_keywords": [
+                                    "体力购买"
+                                ],
+                                "max_purchases": 20
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_sweep_strategy": {
+            "type": "select",
+            "label": "关卡扫荡模式",
+            "default_case": "hero_all_materials",
+            "cases": [
+                {
+                    "name": "hero_all_materials",
+                    "label": "英雄全部战神材料（动态遍历）",
+                    "pipeline_override": {
+                        "Sweep_RunPlanner": {
+                            "custom_action_param": {
+                                "mode": "hero_all_materials",
+                                "claim_double": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "custom_plan",
+                    "label": "按本地自定义关卡表扫荡",
+                    "pipeline_override": {
+                        "Sweep_RunPlanner": {
+                            "custom_action_param": {
+                                "mode": "custom_plan",
+                                "claim_double": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_team_diamond_donate": {
+            "type": "switch",
+            "label": "战队 50 钻捐献",
+            "default_case": "off",
+            "cases": [
+                {
+                    "name": "off",
+                    "label": "关闭（仅金币 3/3 捐献 + BOSS 征讨）",
+                    "pipeline_override": {
+                        "Team_RunDailyAction": {
+                            "custom_action_param": {
+                                "diamond_donate_max": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "on",
+                    "label": "开启（双帧核对 50 钻后捐献）",
+                    "pipeline_override": {
+                        "Team_RunDailyAction": {
+                            "custom_action_param": {
+                                "diamond_donate_max": 1
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_warehouse_exp_synth": {
+            "type": "switch",
+            "label": "自动合成经验魔方（释放背包空间）",
+            "description": "背包满或常规整理时自动把低级经验材料合成为高阶经验核心，不丢弃任何物品。",
+            "default_case": "on",
+            "cases": [
+                {
+                    "name": "on",
+                    "label": "开启（推荐）",
+                    "pipeline_override": {
+                        "Warehouse_CleanAction": {
+                            "custom_action_param": {
+                                "enable_exp_synthesis": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "off",
+                    "label": "关闭",
+                    "pipeline_override": {
+                        "Warehouse_CleanAction": {
+                            "custom_action_param": {
+                                "enable_exp_synthesis": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_warehouse_sale": {
+            "type": "switch",
+            "label": "允许按白名单出售低级残骸",
+            "description": "高风险不可逆操作，默认关闭。仅建议确认白名单后再开启。",
+            "default_case": "off",
+            "cases": [
+                {
+                    "name": "off",
+                    "label": "关闭（仅合成与经验整理）",
+                    "pipeline_override": {
+                        "Warehouse_CleanAction": {
+                            "custom_action_param": {
+                                "enable_wreck_sale": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "on",
+                    "label": "开启（严格按白名单出售）",
+                    "pipeline_override": {
+                        "Warehouse_CleanAction": {
+                            "custom_action_param": {
+                                "enable_wreck_sale": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_overlimit_target": {
+            "type": "select",
+            "label": "四星座目标进度",
+            "default_case": "nine",
+            "cases": [
+                {
+                    "name": "nine",
+                    "label": "每站补满 9/12（性价比最高）",
+                    "pipeline_override": {
+                        "Overlimit_RunDirector": {
+                            "custom_action_param": {
+                                "target_slots_per_board": 9
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "six",
+                    "label": "仅打普通 6/12（不花钻）",
+                    "pipeline_override": {
+                        "Overlimit_RunDirector": {
+                            "custom_action_param": {
+                                "target_slots_per_board": 6
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "twelve",
+                    "label": "尝试补满 12/12",
+                    "pipeline_override": {
+                        "Overlimit_RunDirector": {
+                            "custom_action_param": {
+                                "target_slots_per_board": 12
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_overlimit_max_trial": {
+            "type": "switch",
+            "label": "超限挑战购买 200 钻 MAX 试用",
+            "description": "必须连续两帧确认“试用[MAX]装备”与价格 200 才会购买，且受全局钻石预算限制。",
+            "default_case": "on",
+            "cases": [
+                {
+                    "name": "off",
+                    "label": "关闭",
+                    "pipeline_override": {
+                        "Overlimit_RunDirector": {
+                            "custom_action_param": {
+                                "use_max_trial": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "on",
+                    "label": "开启（双帧确认 200 钻）",
+                    "pipeline_override": {
+                        "Overlimit_RunDirector": {
+                            "custom_action_param": {
+                                "use_max_trial": true,
+                                "max_trial_cost": 200
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_endless_runs": {
+            "type": "select",
+            "label": "无尽单次出击场次（关闭闪击或补打时）",
+            "default_case": "one",
+            "cases": [
+                {
+                    "name": "one",
+                    "label": "1 场（完成日常）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "max_runs": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "two",
+                    "label": "2 场（日常与宝箱）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "max_runs": 2
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "five",
+                    "label": "5 场（刷每日装备箱）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "max_runs": 5
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_endless_blitz": {
+            "type": "select",
+            "label": "无尽好友闪击模式（最多 6 次）",
+            "description": "优先使用 VIP 多倍闪击（最多 6 次）；可选择闪击用尽后直接结束或继续单次好友出击（均不打 PVP）。",
+            "default_case": "blitz_only_6",
+            "cases": [
+                {
+                    "name": "blitz_only_6",
+                    "label": "仅 VIP 闪击（最多 6 次，用尽即停，推荐）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "prefer_blitz": true,
+                                "max_blitz_count": 6,
+                                "fallback_to_sortie": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "blitz_then_sortie",
+                    "label": "优先 6 次闪击，用尽后继续单次出击",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "prefer_blitz": true,
+                                "max_blitz_count": 6,
+                                "fallback_to_sortie": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "sortie_only",
+                    "label": "关闭闪击（仅单次好友实战出击）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "prefer_blitz": false,
+                                "fallback_to_sortie": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_endless_prep_items": {
+            "type": "select",
+            "label": "战前道具购买（祝福 + 买齐 6 个）",
+            "description": "战前自动购买祝福并把炽焰冲击/烈火/圣光/灰烬补齐至 6 个（已持有的自动跳过，钻石道具强制走双帧护栏并受全局预算限制）。",
+            "default_case": "buy_all_6",
+            "cases": [
+                {
+                    "name": "buy_all_6",
+                    "label": "全部买齐 6 个（含祝福与 20 钻炽焰冲击，推荐）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "buy_prep_items": true,
+                                "buy_blessing": true,
+                                "buy_diamond_items": true,
+                                "target_item_count": 6
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "gold_only_6",
+                    "label": "仅买金币道具 6 个 + 祝福（不花钻）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "buy_prep_items": true,
+                                "buy_blessing": true,
+                                "buy_diamond_items": false,
+                                "target_item_count": 6
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "off",
+                    "label": "关闭（不买战前道具）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "buy_prep_items": false,
+                                "buy_blessing": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_endless_equip_preset": {
+            "type": "select",
+            "label": "无尽装备预设与本周超频换装",
+            "description": "控制战前准备页右下角「装备预设」方案，推荐自动在预设中换上左侧 4 件本周超频装备（最高 +240% 分数加成）并保存启用。",
+            "default_case": "equip_overclock",
+            "cases": [
+                {
+                    "name": "equip_overclock",
+                    "label": "自动换上本周 4 件超频装备（+60%×4）并启用预设（推荐）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "equip_preset_mode": "equip_overclock"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "keep_on",
+                    "label": "仅保持启用「装备预设」（不改动已配装备）",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "equip_preset_mode": "keep_on"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "import_warehouse",
+                    "label": "开启预设并同步「导入仓库装备」",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "equip_preset_mode": "import_warehouse"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "off",
+                    "label": "不调整装备预设",
+                    "pipeline_override": {
+                        "Endless_RunDirector": {
+                            "custom_action_param": {
+                                "equip_preset_mode": "off"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_cruise_build": {
+            "type": "select",
+            "label": "深空方程流派权重",
+            "default_case": "hit_tank",
+            "cases": [
+                {
+                    "name": "hit_tank",
+                    "label": "受击生存挂机流（推荐）",
+                    "pipeline_override": {
+                        "Cruise_RunDirector": {
+                            "custom_action_param": {
+                                "strategy": "priority",
+                                "build_preset": "hit_tank"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "dps_burst",
+                    "label": "高输出清屏流",
+                    "pipeline_override": {
+                        "Cruise_RunDirector": {
+                            "custom_action_param": {
+                                "strategy": "priority",
+                                "build_preset": "dps_burst"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "highest_quality",
+                    "label": "纯按品质最高选卡",
+                    "pipeline_override": {
+                        "Cruise_RunDirector": {
+                            "custom_action_param": {
+                                "strategy": "highest_quality"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_cruise_allow_40_revive": {
+            "type": "switch",
+            "label": "深空允许单场 1 次 40 钻复活",
+            "default_case": "off",
+            "cases": [
+                {
+                    "name": "off",
+                    "label": "关闭（仅免费复活）",
+                    "pipeline_override": {
+                        "Cruise_RunDirector": {
+                            "custom_action_param": {
+                                "allow_40_diamond_revive": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "on",
+                    "label": "开启（双帧确认精确 40 钻）",
+                    "pipeline_override": {
+                        "Cruise_RunDirector": {
+                            "custom_action_param": {
+                                "allow_40_diamond_revive": true,
+                                "allowed_revive_costs": [
+                                    40
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "preset": [
+        {
+            "name": "zero_spend_verify",
+            "label": "零氪安全验证（首次推荐）",
+            "description": "0 钻预算，不买体力、不买 MAX、不卖装备，适合首次联调或零氪纯领日常。",
+            "task": [
+                {
+                    "name": "startup_and_home",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_shop_explore",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_stamina_friends",
+                    "enabled": true,
+                    "option": {
+                        "opt_buy_stamina_mode": "free_only"
+                    }
+                },
+                {
+                    "name": "daily_treasure_hunt",
+                    "enabled": true
+                },
+                {
+                    "name": "sweep_hero_and_levels",
+                    "enabled": true,
+                    "option": {
+                        "opt_sweep_strategy": "hero_all_materials"
+                    }
+                },
+                {
+                    "name": "sweep_events_and_boss",
+                    "enabled": true
+                },
+                {
+                    "name": "team_daily",
+                    "enabled": true,
+                    "option": {
+                        "opt_team_diamond_donate": "off"
+                    }
+                },
+                {
+                    "name": "warehouse_maintain",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_overlimit",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_cruise",
+                    "enabled": false
+                },
+                {
+                    "name": "daily_mail_and_rewards",
+                    "enabled": true
+                },
+                {
+                    "name": "session_report",
+                    "enabled": true
+                }
+            ]
+        },
+        {
+            "name": "vip_full_daily",
+            "label": "VIP 日常全清一条龙",
+            "description": "覆盖全日常、买满体力、全英雄材料与活动/BOSS扫荡、四站超限 9/12（200 钻 MAX）与巡航。",
+            "task": [
+                {
+                    "name": "startup_and_home",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_shop_explore",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_stamina_friends",
+                    "enabled": true,
+                    "option": {
+                        "opt_buy_stamina_mode": "buy_all"
+                    }
+                },
+                {
+                    "name": "daily_treasure_hunt",
+                    "enabled": true
+                },
+                {
+                    "name": "sweep_hero_and_levels",
+                    "enabled": true,
+                    "option": {
+                        "opt_sweep_strategy": "hero_all_materials"
+                    }
+                },
+                {
+                    "name": "sweep_events_and_boss",
+                    "enabled": true
+                },
+                {
+                    "name": "team_daily",
+                    "enabled": true,
+                    "option": {
+                        "opt_team_diamond_donate": "off"
+                    }
+                },
+                {
+                    "name": "warehouse_maintain",
+                    "enabled": true,
+                    "option": {
+                        "opt_warehouse_sale": "off"
+                    }
+                },
+                {
+                    "name": "challenge_overlimit",
+                    "enabled": true,
+                    "option": {
+                        "opt_overlimit_target": "nine",
+                        "opt_overlimit_max_trial": "on"
+                    }
+                },
+                {
+                    "name": "challenge_endless",
+                    "enabled": true,
+                    "option": {
+                        "opt_endless_blitz": "blitz_only_6",
+                        "opt_endless_prep_items": "buy_all_6",
+                        "opt_endless_equip_preset": "equip_overclock"
+                    }
+                },
+                {
+                    "name": "challenge_cruise",
+                    "enabled": true,
+                    "option": {
+                        "opt_cruise_build": "hit_tank",
+                        "opt_cruise_allow_40_revive": "on"
+                    }
+                },
+                {
+                    "name": "daily_mail_and_rewards",
+                    "enabled": true
+                },
+                {
+                    "name": "session_report",
+                    "enabled": true
+                }
+            ]
+        },
+        {
+            "name": "quick_sweep_only",
+            "label": "极速清体力模式",
+            "description": "只做体力领取、英雄材料/活动/BOSS 扫荡与日常收菜，几分钟结束。",
+            "task": [
+                {
+                    "name": "startup_and_home",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_shop_explore",
+                    "enabled": false
+                },
+                {
+                    "name": "daily_stamina_friends",
+                    "enabled": true,
+                    "option": {
+                        "opt_buy_stamina_mode": "free_only"
+                    }
+                },
+                {
+                    "name": "daily_treasure_hunt",
+                    "enabled": false
+                },
+                {
+                    "name": "sweep_hero_and_levels",
+                    "enabled": true
+                },
+                {
+                    "name": "sweep_events_and_boss",
+                    "enabled": true
+                },
+                {
+                    "name": "team_daily",
+                    "enabled": false
+                },
+                {
+                    "name": "warehouse_maintain",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_overlimit",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_cruise",
+                    "enabled": false
+                },
+                {
+                    "name": "daily_mail_and_rewards",
+                    "enabled": true
+                },
+                {
+                    "name": "session_report",
+                    "enabled": true
+                }
+            ]
+        }
+    ]
+}

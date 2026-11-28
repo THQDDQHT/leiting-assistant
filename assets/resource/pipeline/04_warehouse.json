@@ -1,0 +1,79 @@
+{
+    "Task_WarehouseMaintain": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "warehouse_maintain",
+            "label": "仓库维护（装备合成与经验合成）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Warehouse_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Warehouse_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "仓\\s*库",
+        "roi": [
+            350,
+            985,
+            220,
+            115
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "Warehouse_CleanAction"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Warehouse_CleanAction": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtWarehouseCleanAction",
+        "custom_action_param": {
+            "mode": "routine_maintain",
+            "enable_exp_synthesis": true,
+            "enable_equip_auto_synthesis": true,
+            "enable_wreck_sale": false,
+            "whitelist_wrecks": [
+                "small_enemy_wreck_lv1",
+                "small_enemy_wreck_lv2",
+                "small_enemy_wreck_lv3",
+                "small_enemy_wreck_lv4",
+                "small_enemy_wreck_lv5"
+            ]
+        },
+        "next": [
+            "Warehouse_Finish"
+        ]
+    },
+    "Warehouse_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "warehouse_maintain",
+            "label": "仓库维护（装备合成与经验合成）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    }
+}

@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+from agent.combat.dodge_planner import BulletVelocityTracker, DodgeConfig, SafetyGridDodgePlanner
+from agent.combat.mumu_fast_io import FingerDragController
+from agent.combat.types import CombatFrameState, CombatTelemetry, Detection
+from agent.combat.yolo_detector import (
+    DEFAULT_MODEL_PATH,
+    PROJECT_ROOT,
+    YoloCombatDetector,
+    get_shared_yolo_detector,
+)
+
+TELEMETRY_FILE = PROJECT_ROOT / "runtime" / "combat_telemetry.json"
+STOP_FLAG_FILE = PROJECT_ROOT / "runtime" / "combat_stop.flag"
+
+
+def _write_telemetry_snapshot(tel: CombatTelemetry) -> None:
+    try:
+        TELEMETRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = TELEMETRY_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(tel.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(TELEMETRY_FILE)
+    except Exception:
+        pass
+from agent.core.runtime_state import SESSION
+from agent.recognitions.combat_hud_reco import (
+    DEFAULT_BOSS_BAR_ROI,
+    DEFAULT_HUD_SCORE_ROI,
+    DEFAULT_PLAYER_HP_ROI,
+    classify_screen_phase,
+    detect_boss_bar_bgr,
+    detect_player_hp_bar_present_bgr,
+    estimate_player_hp_ratio_bgr,
+)
+from agent.recognitions.diamond_price_reco import ocr_region_texts
+
+logger = logging.getLogger(__name__)
+
+
+def run_yolo_battle(
+    context: Any,
+    *,
+    mode: str,
+    controller: Any = None,
+    model_path: str | Path | None = None,
+    battle_timeout_seconds: float = 360.0,
+    wait_combat_start_seconds: float = 25.0,
+    target_fps: float = 30.0,
+    allow_free_revive: bool | None = None,
+    allow_40_revive: bool = False,
+    allowed_revive_costs: Sequence[int] = (40,),
+    handle_cruise_equations: bool = False,
+    equation_strategy: str = "priority",
+    equation_preset: str = "hit_tank",
+    stop_event: threading.Event | None = None,
+    telemetry: CombatTelemetry | None = None,
+    dodge_config: DodgeConfig | None = None,
+) -> CombatTelemetry:
+    """高帧率 GPU YOLO 实时避弹战斗闭环（30~60 FPS 截帧+推理+持续拖拽，OCR 低频解耦不卡避弹）。
+
+    可在两处调用：
+    1. 现有 `combat_pilot.run_single_battle`（开启 YOLO 模式后自动替代盲走位）；
+    2. MCP Server `start_yolo_combat`（让 `dsh` 直接接管任何战斗局）。
+    """
+    from agent.actions.combat_pilot import (
+        _detect_and_handle_settlement,
+        _graceful_exit_on_timeout,
+        handle_revive_popup_with_context,
+        try_pick_cruise_equation,
+    )
+
+    ctrl = controller if controller is not None else context.tasker.controller
+    free_revive_eff = bool(SESSION.config.vip_no_ads) if allow_free_revive is None else bool(allow_free_revive)
+    logger.info("准备启动 YOLO 自动战斗 (%s)，加载/复用共享 GPU 模型...", mode)
+    detector = get_shared_yolo_detector(model_path=model_path, allow_fallback=True)
+    tracker = BulletVelocityTracker()
+    planner = SafetyGridDodgePlanner(config=dodge_config or DodgeConfig())
+    drag = FingerDragController(ctrl)
+    logger.info("YOLO 战斗句柄就绪 (%s): detector=%s touch=%s", mode, detector.backend_name, drag.touch_backend)
+
+    tel = telemetry if telemetry is not None else CombatTelemetry()
+    tel.active = True
+    tel.mode = mode
+    tel.backend = detector.backend_name
+    tel.model_path = str(detector.model_path)
+    tel.started_at = time.time()
+    tel.result = "running"
+
+    start_ts = time.monotonic()
+    last_ocr_check_ts = 0.0
+    last_tel_flush_ts = 0.0
+    ocr_check_interval = 0.65  # OCR 低频解耦，避免拖慢 30+ FPS 避弹主环
+    min_frame_dt = 1.0 / max(5.0, min(60.0, float(target_fps)))
+
+    try:
+        if STOP_FLAG_FILE.exists():
+            STOP_FLAG_FILE.unlink()
+    except Exception:
+        pass
+    _write_telemetry_snapshot(tel)
+
+    combat_started = False
+    non_combat_streak = 0
+    lobby_confirm_streak = 0
+    player_pos = (360.0, 995.0)
+    infer_ms_sum = 0.0
+    dodge_frames = 0
+    dodge_t0: float | None = None
+
+    try:
+        while (time.monotonic() - start_ts) < battle_timeout_seconds:
+            if (stop_event is not None and stop_event.is_set()) or STOP_FLAG_FILE.exists():
+                tel.result = "cancelled"
+                tel.note = "收到外部停止信号"
+                return tel
+
+            loop_ts = time.monotonic()
+            tel.elapsed_seconds = round(loop_ts - start_ts, 1)
+            if (loop_ts - last_tel_flush_ts) >= 0.5:
+                _write_telemetry_snapshot(tel)
+                last_tel_flush_ts = loop_ts
+            ctrl.post_screencap().wait()
+            image = ctrl.cached_image
+
+            hp_bar_visible = False
+            boss_active = False
+            hp_ratio = 1.0
+            if isinstance(image, np.ndarray) and image.shape[0] >= 200 and image.shape[1] >= 640:
+                hx, hy, hw, hh = DEFAULT_PLAYER_HP_ROI
+                hp_crop = image[hy : hy + hh, hx : hx + hw]
+                hp_bar_visible = detect_player_hp_bar_present_bgr(hp_crop)
+                hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
+                bx, by, bw, bh = DEFAULT_BOSS_BAR_ROI
+                boss_active = detect_boss_bar_bgr(image[by : by + bh, bx : bx + bw])
+            tel.hp_ratio = hp_ratio
+            tel.boss_active = boss_active
+
+            # 高速路径：战斗已开始且顶部玩家血条清晰可见 -> 直接走 30+ FPS YOLO 识别与避弹！
+            if combat_started and hp_bar_visible:
+                non_combat_streak = 0
+                lobby_confirm_streak = 0
+                if dodge_t0 is None:
+                    dodge_t0 = loop_ts
+
+                dets, infer_ms = detector.detect(image, player_hint=player_pos)
+                infer_ms_sum += infer_ms
+                dodge_frames += 1
+                tel.frames_processed = dodge_frames
+                tel.avg_infer_ms = round(infer_ms_sum / max(1, dodge_frames), 2)
+                dt_dodge = max(0.05, time.monotonic() - dodge_t0)
+                tel.avg_fps = round(dodge_frames / dt_dodge, 1)
+
+                # 按类别拆分检测结果
+                p_dets: list[Detection] = []
+                b_dets: list[Detection] = []
+                l_dets: list[Detection] = []
+                e_dets: list[Detection] = []
+                u_dets: list[Detection] = []
+                g_dets: list[Detection] = []
+                for d in dets:
+                    if d.cls_id == 0:
+                        p_dets.append(d)
+                    elif d.cls_id == 1:
+                        b_dets.append(d)
+                    elif d.cls_id == 2:
+                        l_dets.append(d)
+                    elif d.cls_id == 3:
+                        e_dets.append(d)
+                    elif d.cls_id == 4:
+                        u_dets.append(d)
+                    elif d.cls_id == 5:
+                        g_dets.append(d)
+
+                if p_dets:
+                    best_p = max(p_dets, key=lambda d: d.conf)
+                    # 平滑融合自机位置，抑制单帧跳变
+                    player_pos = (
+                        0.65 * best_p.cx + 0.35 * player_pos[0],
+                        0.65 * best_p.cy + 0.35 * player_pos[1],
+                    )
+                tel.last_player_pos = (round(player_pos[0], 1), round(player_pos[1], 1))
+
+                tracked_bullets = tracker.update(loop_ts, b_dets, player_pos=player_pos)
+                tel.bullets_detected_total += len(tracked_bullets)
+                tel.max_bullets_in_frame = max(tel.max_bullets_in_frame, len(tracked_bullets))
+                tel.lasers_detected_total += len(l_dets)
+
+                frame_state = CombatFrameState(
+                    timestamp=loop_ts,
+                    player_pos=player_pos,
+                    bullets=tuple(tracked_bullets),
+                    lasers=tuple(l_dets),
+                    enemies=tuple(e_dets),
+                    powerups=tuple(u_dets),
+                    gems=tuple(g_dets),
+                    boss_active=boss_active,
+                    hp_ratio=hp_ratio,
+                )
+                cmd = planner.plan(frame_state)
+                tel.last_threat_score = cmd.threat_score
+
+                if cmd.trigger_shield:
+                    drag.tap_skill("shield")
+                    tel.shields_used += 1
+                elif cmd.trigger_bomb:
+                    drag.tap_skill("bomb")
+                    tel.bombs_used += 1
+
+                if abs(cmd.dx) >= 1.0 or abs(cmd.dy) >= 1.0:
+                    drag.move_delta(cmd.dx, cmd.dy)
+                    tel.dodges_issued += 1
+                    # 用预期移动同步更新位置估计，即使下一帧被特效遮挡也能连贯
+                    player_pos = (cmd.target_x, cmd.target_y)
+                    if "增益" in cmd.reason:
+                        tel.powerups_chased += 1
+
+                # 节流到目标 FPS，给模拟器留出呼吸空间
+                step_dt = time.monotonic() - loop_ts
+                if step_dt < min_frame_dt:
+                    time.sleep(min_frame_dt - step_dt)
+                continue
+
+            # 非持续血条可见阶段（开局等待 / 复活弹窗 / 方程三选一 / 结算页 / 返回大厅）：
+            # 先松开手指，再做轻量 OCR 判定，绝不留按住状态！
+            drag.release_all()
+
+            if (loop_ts - last_ocr_check_ts) < ocr_check_interval and combat_started and non_combat_streak < 2:
+                non_combat_streak += 1
+                time.sleep(0.08)
+                continue
+            last_ocr_check_ts = loop_ts
+
+            if context is not None and handle_cruise_equations and try_pick_cruise_equation(
+                context, ctrl, image, strategy=equation_strategy, build_preset=equation_preset
+            ):
+                tel.equations_picked += 1
+                non_combat_streak = 0
+                continue
+
+            if context is not None:
+                settle_res = _detect_and_handle_settlement(
+                    context,
+                    ctrl,
+                    image,
+                    combat_started=combat_started,
+                    player_hp_bar_visible=hp_bar_visible,
+                )
+                if settle_res is not None:
+                    tel.result = settle_res
+                    tel.elapsed_seconds = round(time.monotonic() - start_ts, 1)
+                    SESSION.add_note(
+                        f"YOLO 避弹战斗 ({mode}/{tel.backend}) 结束：{settle_res}，"
+                        f"平均 {tel.avg_fps} FPS，识别敌弹 {tel.bullets_detected_total} 次，躲避 {tel.dodges_issued} 次"
+                    )
+                    return tel
+
+            # 复活弹窗处理（优先 VIP/免费复活 -> 可选 40 钻护栏 -> 蓝 X 放弃）
+            if combat_started and context is not None:
+                revive_res = handle_revive_popup_with_context(
+                    context,
+                    ctrl,
+                    image,
+                    mode=mode,
+                    allow_free_revive=free_revive_eff,
+                    allow_40_revive=allow_40_revive,
+                    paid_revives_used=tel.paid_revives_used,
+                    allowed_revive_costs=allowed_revive_costs,
+                )
+                if revive_res != "none":
+                    if revive_res == "paid_revive":
+                        tel.paid_revives_used += 1
+                    if revive_res in ("free_revive", "paid_revive"):
+                        planner.reset_life(time.monotonic())
+                        tracker.reset()
+                        detector.reset()
+                    continue
+
+            # 开战前兜底处理「预设原晶失效 / 方案异常 -> 继续战斗」阻断弹窗
+            if not combat_started and context is not None:
+                warn_texts, _ = ocr_region_texts(context, image, [60, 260, 600, 360])
+                if any(k in "".join(warn_texts) for k in ("原晶失效", "方案异常", "失效原晶")):
+                    cont_hit = context.run_recognition(
+                        "Helper_OcrRegion",
+                        image,
+                        pipeline_override={
+                            "Helper_OcrRegion": {
+                                "recognition": "OCR",
+                                "expected": "继续战斗|继续出击|直接出击",
+                                "roi": [40, 560, 640, 480],
+                            }
+                        },
+                    )
+                    if cont_hit and getattr(cont_hit, "hit", False) and getattr(cont_hit, "box", None):
+                        cx, cy, cw, ch = cont_hit.box
+                        ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(1.4)
+                        continue
+
+            # 区分大厅 / 加载 / 战斗
+            if context is not None:
+                top_texts, _ = ocr_region_texts(context, image, DEFAULT_HUD_SCORE_ROI)
+                body_texts: list[str] = []
+                if not combat_started or non_combat_streak >= 3:
+                    body_texts, _ = ocr_region_texts(context, image, [60, 560, 600, 640])
+                phase = classify_screen_phase(top_texts, body_texts, player_hp_bar_visible=hp_bar_visible)
+            else:
+                phase = "combat" if hp_bar_visible else "unknown"
+
+            if phase == "combat":
+                if not combat_started:
+                    combat_started = True
+                    planner.reset_life(loop_ts)
+                    tracker.reset()
+                    detector.reset()
+                    logger.info("YOLO 自动战斗 (%s) 确认进入战斗，backend=%s", mode, tel.backend)
+                non_combat_streak = 0
+                lobby_confirm_streak = 0
+                continue
+
+            if phase == "lobby":
+                lobby_confirm_streak += 1
+                if combat_started and lobby_confirm_streak >= 2:
+                    tel.result = "returned_lobby"
+                    tel.elapsed_seconds = round(time.monotonic() - start_ts, 1)
+                    return tel
+                if not combat_started and (loop_ts - start_ts) >= wait_combat_start_seconds:
+                    tel.result = "never_started"
+                    tel.note = "停留在菜单界面，未触发战斗"
+                    return tel
+                time.sleep(0.5)
+                continue
+
+            if phase == "loading":
+                if not combat_started and (loop_ts - start_ts) >= max(wait_combat_start_seconds, 50.0):
+                    tel.result = "never_started"
+                    tel.note = "匹配或加载超时"
+                    return tel
+                time.sleep(0.6)
+                continue
+
+            # unknown
+            if not combat_started:
+                if (loop_ts - start_ts) >= wait_combat_start_seconds:
+                    tel.result = "never_started"
+                    tel.note = "未识别到战斗 HUD"
+                    return tel
+                time.sleep(0.35)
+            else:
+                non_combat_streak += 1
+                if non_combat_streak % 8 == 0:
+                    ctrl.post_click(360, 1120).wait()
+                    time.sleep(0.6)
+                else:
+                    time.sleep(0.25)
+
+        if combat_started and context is not None:
+            drag.release_all()
+            _graceful_exit_on_timeout(context, ctrl)
+        tel.result = "timeout"
+        tel.elapsed_seconds = round(time.monotonic() - start_ts, 1)
+        return tel
+    finally:
+        drag.release_all()
+        tel.active = False
+        tel.elapsed_seconds = round(time.monotonic() - start_ts, 1)
+        _write_telemetry_snapshot(tel)

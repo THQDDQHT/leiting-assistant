@@ -1,0 +1,134 @@
+{
+    "Task_DeepSpaceCruise": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_cruise",
+            "label": "星域巡航 & 深空巡航"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Cruise_PageReady",
+            "Cruise_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Cruise_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "next": [
+            "Cruise_OpenEntry"
+        ]
+    },
+    "Cruise_OpenEntry": {
+        "recognition": "OCR",
+        "expected": "星域巡航|深空巡航|巡航",
+        "roi": [
+            510,
+            270,
+            210,
+            130
+        ],
+        "action": "Click",
+        "post_delay": 1500,
+        "post_wait_freezes": 450,
+        "next": [
+            "Cruise_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Cruise_PageReady": {
+        "recognition": "OCR",
+        "expected": "舰队跃迁|选择增益方程|本期巡航|巡航战力|方程重置|挑\\s*战",
+        "roi": [
+            0,
+            0,
+            720,
+            1220
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Cruise_RunDirector"
+        ],
+        "on_error": [
+            "Cruise_RecordIncomplete"
+        ]
+    },
+    "Cruise_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtCruiseDirectorAction",
+        "custom_action_param": {
+            "max_nodes_per_run": 20,
+            "strategy": "priority",
+            "build_preset": "hit_tank",
+            "battle_timeout_seconds": 600,
+            "poll_hz": 6.0,
+            "allow_40_diamond_revive": false,
+            "allowed_revive_costs": [
+                40
+            ]
+        },
+        "next": [
+            "Cruise_Finish"
+        ]
+    },
+    "Cruise_RecordIncomplete": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_incomplete",
+            "task_name": "challenge_cruise",
+            "message": "星域/深空巡航未能进入巡航星图，已安全记录并保留现场。"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Cruise_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_cruise",
+            "label": "星域巡航 & 深空巡航"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Helper_OcrRegion": {
+        "recognition": "OCR",
+        "action": "DoNothing"
+    },
+    "Helper_DiamondOfferProbe": {
+        "recognition": "Custom",
+        "custom_recognition": "LtDiamondOfferReco",
+        "action": "DoNothing"
+    }
+}

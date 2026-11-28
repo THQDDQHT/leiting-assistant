@@ -1,0 +1,237 @@
+{
+    "Task_OverlimitMode": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_overlimit",
+            "label": "超限模式（四星座目标补满）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Overlimit_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Overlimit_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "next": [
+            "Overlimit_OpenBossFirst",
+            "Overlimit_OpenEntry"
+        ]
+    },
+    "Overlimit_OpenBossFirst": {
+        "recognition": "OCR",
+        "expected": "BOSS模式|BOSS",
+        "roi": [
+            155,
+            1140,
+            210,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Overlimit_OpenEntry"
+        ]
+    },
+    "Overlimit_OpenEntry": {
+        "recognition": "OCR",
+        "expected": "超限模式",
+        "roi": [
+            160,
+            1130,
+            400,
+            120
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "next": [
+            "Overlimit_HubReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Overlimit_HubReady": {
+        "recognition": "OCR",
+        "expected": "超限模式|完成挑战",
+        "roi": [
+            60,
+            175,
+            600,
+            400
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Overlimit_RunDirector"
+        ]
+    },
+    "Overlimit_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtOverlimitDirectorAction",
+        "custom_action_param": {
+            "boards": [
+                "draco",
+                "cygnus",
+                "pegasus",
+                "andromeda"
+            ],
+            "target_slots_per_board": 9,
+            "stages_per_board": 6,
+            "use_max_trial": true,
+            "max_trial_cost": 200,
+            "max_purchase_attempts": 16,
+            "max_battles_per_run": 36,
+            "battle_timeout_seconds": 180,
+            "allow_40_diamond_revive": false
+        },
+        "next": [
+            "Overlimit_Finish"
+        ]
+    },
+    "Overlimit_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_overlimit",
+            "label": "超限模式（四星座目标补满）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_EndlessMode": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_endless",
+            "label": "无尽模式（仅好友竞赛）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Endless_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Endless_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "无尽模式",
+        "roi": [
+            0,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_EventMatchLater",
+            "Endless_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Endless_PageReady": {
+        "recognition": "OCR",
+        "expected": "无尽排行|好友竞赛",
+        "roi": [
+            140,
+            140,
+            420,
+            1120
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Endless_RunDirector"
+        ]
+    },
+    "Endless_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtEndlessDirectorAction",
+        "custom_action_param": {
+            "max_runs": 1,
+            "prefer_blitz": true,
+            "max_blitz_count": 6,
+            "fallback_to_sortie": false,
+            "equip_preset_mode": "equip_overclock",
+            "buy_prep_items": true,
+            "buy_blessing": true,
+            "buy_diamond_items": true,
+            "target_item_count": 6,
+            "battle_timeout_seconds": 360,
+            "allow_40_diamond_revive": false
+        },
+        "next": [
+            "Endless_Finish"
+        ]
+    },
+    "Endless_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_endless",
+            "label": "无尽模式（仅好友竞赛）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_YoloAutoCombat": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtCombatPilotAction",
+        "custom_action_param": {
+            "mode": "standalone_yolo",
+            "battle_timeout_seconds": 360,
+            "wait_combat_start_seconds": 30,
+            "allow_40_diamond_revive": false,
+            "use_yolo": true,
+            "yolo_target_fps": 30
+        }
+    }
+}

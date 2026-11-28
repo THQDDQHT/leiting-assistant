@@ -1,0 +1,924 @@
+{
+    "Task_ShopAndInterstellar": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "daily_shop_explore",
+            "label": "商城免费 & 星际探索"
+        },
+        "next": [
+            "Shop_EnsureHome"
+        ]
+    },
+    "Shop_EnsureHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Shop_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Shop_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "商城",
+        "roi": [
+            0,
+            180,
+            140,
+            150
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Shop_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Shop_PageReady": {
+        "recognition": "OCR",
+        "expected": "免费资源|商城",
+        "roi": [
+            200,
+            140,
+            320,
+            680
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Shop_ClaimFreeResource",
+            "Shop_OpenGiftTab"
+        ]
+    },
+    "Shop_ClaimFreeResource": {
+        "recognition": "OCR",
+        "expected": "免费\\([1-9]\\d*\\)",
+        "roi": [
+            0,
+            950,
+            720,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "max_hit": 14
+    },
+    "Shop_OpenGiftTab": {
+        "recognition": "OCR",
+        "expected": "礼包",
+        "roi": [
+            145,
+            1170,
+            145,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Shop_GiftReady"
+        ]
+    },
+    "Shop_GiftReady": {
+        "recognition": "OCR",
+        "expected": "超值礼包|每日限购",
+        "roi": [
+            20,
+            220,
+            680,
+            700
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Shop_ClaimFreeGift",
+            "Interstellar_BackToHome"
+        ]
+    },
+    "Shop_ClaimFreeGift": {
+        "recognition": "OCR",
+        "expected": "^免费$",
+        "roi": [
+            15,
+            840,
+            235,
+            115
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "max_hit": 2
+    },
+    "Interstellar_BackToHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Interstellar_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Interstellar_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "星际探索",
+        "roi": [
+            0,
+            680,
+            175,
+            180
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Interstellar_PanelReady",
+            "Interstellar_DismissPopupAndRetry"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261127"
+        }
+    },
+    "Interstellar_DismissPopupAndRetry": {
+        "recognition": "OCR",
+        "expected": "稍后参与|领取奖励|^已领取$|我知道了",
+        "roi": [
+            80,
+            620,
+            560,
+            580
+        ],
+        "action": "DoNothing",
+        "next": [
+            "Interstellar_BackToHome"
+        ]
+    },
+    "Interstellar_PanelReady": {
+        "recognition": "OCR",
+        "expected": "快速探索|已探索",
+        "roi": [
+            60,
+            880,
+            600,
+            240
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Interstellar_ClaimOutput",
+            "[JumpBack]Interstellar_DismissReward",
+            "Interstellar_OpenQuickExplore",
+            "ShopExplore_Finish"
+        ]
+    },
+    "Interstellar_ClaimOutput": {
+        "recognition": "OCR",
+        "expected": "^领取$",
+        "roi": [
+            380,
+            1020,
+            260,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1400,
+        "post_wait_freezes": 500,
+        "max_hit": 2
+    },
+    "Interstellar_OpenQuickExplore": {
+        "recognition": "OCR",
+        "expected": "快速探索",
+        "roi": [
+            80,
+            1020,
+            260,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 450,
+        "max_hit": 2,
+        "next": [
+            "[JumpBack]Interstellar_DismissReward",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "Interstellar_QuickReady",
+            "[JumpBack]Interstellar_OpenQuickExplore",
+            "ShopExplore_Finish"
+        ]
+    },
+    "Interstellar_QuickReady": {
+        "recognition": "OCR",
+        "expected": "快速探索|探索收益|立即获得",
+        "roi": [
+            80,
+            320,
+            560,
+            200
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Interstellar_DismissReward",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Interstellar_QuickFreeClaim",
+            "ShopExplore_Finish"
+        ],
+        "timeout": 4000
+    },
+    "Interstellar_QuickFreeClaim": {
+        "recognition": "OCR",
+        "expected": "免费领取|^领\\s*取$|会员免费|会员扫荡|免费探索|特权领取",
+        "roi": [
+            230,
+            835,
+            260,
+            85
+        ],
+        "action": "Click",
+        "post_delay": 1300,
+        "post_wait_freezes": 450,
+        "max_hit": 10
+    },
+    "ShopExplore_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "daily_shop_explore",
+            "label": "商城免费 & 星际探索"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_StaminaAndFriends": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "daily_stamina_friends",
+            "label": "体力获取 & 好友收赠"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Stamina_OpenPopup",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Stamina_OpenPopup": {
+        "recognition": "TemplateMatch",
+        "template": "home_stamina_plus.png",
+        "roi": [
+            0,
+            0,
+            80,
+            75
+        ],
+        "threshold": 0.78,
+        "action": "Click",
+        "target": [
+            45,
+            35
+        ],
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "timeout": 5000,
+        "next": [
+            "Stamina_PopupReady"
+        ],
+        "on_error": [
+            "Friends_EnsureHome"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Stamina_PopupReady": {
+        "recognition": "OCR",
+        "expected": "体力购买",
+        "roi": [
+            180,
+            270,
+            360,
+            90
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Stamina_ClaimFree",
+            "Stamina_BuyWithGuard"
+        ]
+    },
+    "Stamina_ClaimFree": {
+        "recognition": "OCR",
+        "expected": "免费",
+        "roi": [
+            390,
+            725,
+            255,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 450,
+        "max_hit": 6
+    },
+    "Stamina_BuyWithGuard": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtGuardedPurchaseAction",
+        "custom_action_param": {
+            "action_kind": "stamina",
+            "max_purchases": 20,
+            "expected_costs": [
+                50,
+                100,
+                150,
+                200
+            ],
+            "context_roi": [
+                180,
+                270,
+                360,
+                90
+            ],
+            "price_roi": [
+                90,
+                735,
+                230,
+                85
+            ],
+            "count_roi": [
+                70,
+                685,
+                270,
+                55
+            ],
+            "buy_target": [
+                203,
+                776
+            ],
+            "required_keywords": [
+                "体力购买"
+            ]
+        },
+        "next": [
+            "Friends_EnsureHome"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Friends_EnsureHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Friends_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Friends_OpenFromHome": {
+        "recognition": "TemplateMatch",
+        "template": "home_friends.png",
+        "roi": [
+            0,
+            965,
+            140,
+            130
+        ],
+        "threshold": 0.75,
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "next": [
+            "Friends_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Friends_PageReady": {
+        "recognition": "OCR",
+        "expected": "好友",
+        "roi": [
+            260,
+            145,
+            200,
+            75
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Friends_OneClickSendReceive",
+            "StaminaFriends_Finish"
+        ]
+    },
+    "Friends_OneClickSendReceive": {
+        "recognition": "OCR",
+        "expected": "收赠|一键",
+        "roi": [
+            340,
+            1140,
+            230,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "max_hit": 1
+    },
+    "StaminaFriends_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "daily_stamina_friends",
+            "label": "体力获取 & 好友收赠"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_TreasureHunt": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "daily_treasure_hunt",
+            "label": "免费夺宝（宝箱与转盘）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Treasure_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Treasure_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "寻宝",
+        "roi": [
+            520,
+            75,
+            200,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1300,
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "Treasure_SwitchBoxTab",
+            "Treasure_SwitchWheelTab",
+            "Treasure_Finish"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Treasure_SwitchBoxTab": {
+        "recognition": "OCR",
+        "expected": "寻宝",
+        "roi": [
+            10,
+            1170,
+            145,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Treasure_ClaimFreeAdBox",
+            "Treasure_SwitchWheelTab"
+        ]
+    },
+    "Treasure_ClaimFreeAdBox": {
+        "recognition": "TemplateMatch",
+        "template": "treasure_free_ad.png",
+        "roi": [
+            15,
+            1090,
+            480,
+            95
+        ],
+        "threshold": 0.78,
+        "action": "Click",
+        "post_delay": 2400,
+        "post_wait_freezes": 500,
+        "max_hit": 2
+    },
+    "Treasure_SwitchWheelTab": {
+        "recognition": "OCR",
+        "expected": "转盘",
+        "roi": [
+            150,
+            1170,
+            145,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "next": [
+            "Treasure_WheelReady"
+        ]
+    },
+    "Treasure_WheelReady": {
+        "recognition": "OCR",
+        "expected": "转盘|今日剩余次数",
+        "roi": [
+            160,
+            145,
+            400,
+            760
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Treasure_DisableAutoWheel",
+            "[JumpBack]Treasure_ClaimFreeWheel",
+            "Treasure_Finish"
+        ]
+    },
+    "Treasure_DisableAutoWheel": {
+        "recognition": "TemplateMatch",
+        "template": "wheel_auto_on.png",
+        "roi": [
+            200,
+            1030,
+            190,
+            100
+        ],
+        "threshold": 0.78,
+        "action": "Click",
+        "target": [
+            320,
+            1080
+        ],
+        "post_delay": 700,
+        "post_wait_freezes": 300,
+        "max_hit": 2
+    },
+    "Treasure_ClaimFreeWheel": {
+        "recognition": "OCR",
+        "expected": "每日首次免费|^免费$",
+        "roi": [
+            220,
+            520,
+            280,
+            220
+        ],
+        "action": "Click",
+        "post_delay": 4500,
+        "post_wait_freezes": 600,
+        "max_hit": 2
+    },
+    "Treasure_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "daily_treasure_hunt",
+            "label": "免费夺宝（宝箱与转盘）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_MailAndDailyRewards": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "daily_mail_and_rewards",
+            "label": "邮箱、活跃度与日常领奖"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Mail_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Mail_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "消息",
+        "roi": [
+            95,
+            75,
+            110,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Mail_PopupReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Mail_PopupReady": {
+        "recognition": "OCR",
+        "expected": "消息",
+        "roi": [
+            240,
+            110,
+            240,
+            75
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Mail_ClaimAll",
+            "Activity_BackHome"
+        ]
+    },
+    "Mail_ClaimAll": {
+        "recognition": "OCR",
+        "expected": "全部领取|一键领取",
+        "roi": [
+            450,
+            1040,
+            250,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "max_hit": 1
+    },
+    "Activity_BackHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Activity_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Activity_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "活跃度",
+        "roi": [
+            180,
+            75,
+            110,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "post_wait_freezes": 400,
+        "next": [
+            "Activity_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Activity_PageReady": {
+        "recognition": "OCR",
+        "expected": "活跃战令|活跃任务",
+        "roi": [
+            15,
+            140,
+            680,
+            1130
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Activity_ClaimPass",
+            "[JumpBack]Activity_SwitchDailyTab",
+            "[JumpBack]Activity_ClaimAllOrSingle",
+            "HomeReward_BackHome"
+        ]
+    },
+    "Activity_ClaimPass": {
+        "recognition": "OCR",
+        "expected": "一键领取",
+        "roi": [
+            230,
+            880,
+            260,
+            130
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "max_hit": 2
+    },
+    "Activity_SwitchDailyTab": {
+        "recognition": "OCR",
+        "expected": "活跃任务",
+        "roi": [
+            10,
+            1160,
+            150,
+            115
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "max_hit": 1
+    },
+    "Activity_ClaimAllOrSingle": {
+        "recognition": "OCR",
+        "expected": "一键领取|^领\\s*取$",
+        "roi": [
+            40,
+            210,
+            660,
+            920
+        ],
+        "action": "Click",
+        "post_delay": 900,
+        "post_wait_freezes": 400,
+        "max_hit": 12
+    },
+    "HomeReward_BackHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "HomeReward_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "HomeReward_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "奖励",
+        "roi": [
+            265,
+            75,
+            110,
+            105
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "HomeReward_PopupReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "HomeReward_PopupReady": {
+        "recognition": "OCR",
+        "expected": "奖励",
+        "roi": [
+            240,
+            110,
+            240,
+            75
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]HomeReward_ClaimDaily",
+            "DailyRewards_Finish"
+        ]
+    },
+    "HomeReward_ClaimDaily": {
+        "recognition": "OCR",
+        "expected": "^领取$",
+        "roi": [
+            520,
+            210,
+            180,
+            840
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "max_hit": 12
+    },
+    "DailyRewards_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "daily_mail_and_rewards",
+            "label": "邮箱、活跃度与日常领奖"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Interstellar_DismissReward": {
+        "recognition": "OCR",
+        "expected": "^领\\s*取$|^确\\s*定$|^继\\s*续$|^领取奖励$",
+        "roi": [
+            230,
+            990,
+            240,
+            180
+        ],
+        "action": "Click",
+        "post_delay": 900,
+        "post_wait_freezes": 350,
+        "max_hit": 16
+    }
+}

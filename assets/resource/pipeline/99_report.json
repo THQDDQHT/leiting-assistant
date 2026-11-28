@@ -1,0 +1,12 @@
+{
+    "Task_SessionReport": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "flush_summary",
+            "report_path": "runtime/last_report.json",
+            "html_path": "runtime/last_report.html"
+        }
+    }
+}

@@ -1,0 +1,364 @@
+{
+    "Task_HeroAndLevelSweep": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "sweep_hero_and_levels",
+            "label": "英雄材料 & 主线扫荡"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Sweep_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Sweep_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "next": [
+            "[JumpBack]Popup_BackpackFull",
+            "[JumpBack]Popup_RewardClaim",
+            "Sweep_OpenQuickSweep"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Sweep_OpenQuickSweep": {
+        "recognition": "OCR",
+        "expected": "快速扫荡",
+        "roi": [
+            0,
+            1030,
+            190,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Sweep_QuickPanelReady"
+        ]
+    },
+    "Sweep_QuickPanelReady": {
+        "recognition": "OCR",
+        "expected": "快速扫荡",
+        "roi": [
+            200,
+            80,
+            320,
+            85
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Sweep_SwitchToHero",
+            "Sweep_RunPlanner"
+        ]
+    },
+    "Sweep_SwitchToHero": {
+        "recognition": "OCR",
+        "expected": "英雄",
+        "roi": [
+            520,
+            1120,
+            180,
+            85
+        ],
+        "action": "Click",
+        "post_delay": 900,
+        "post_wait_freezes": 350,
+        "max_hit": 1,
+        "next": [
+            "Sweep_RunPlanner"
+        ]
+    },
+    "Sweep_RunPlanner": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSweepPlannerAction",
+        "custom_action_param": {
+            "mode": "hero_all_materials",
+            "claim_double": true,
+            "stamina_per_hero_sweep": 20,
+            "max_scroll_pages": 10
+        },
+        "next": [
+            "Sweep_HeroFinish"
+        ]
+    },
+    "Sweep_HeroFinish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "sweep_hero_and_levels",
+            "label": "英雄材料 & 主线扫荡"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_EventsAndBoss": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "sweep_events_and_boss",
+            "label": "三大活动关卡 & BOSS 模式"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Events_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Events_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "next": [
+            "[JumpBack]Popup_BackpackFull",
+            "Events_OpenEventStages",
+            "Boss_OpenBossMode"
+        ]
+    },
+    "Events_OpenEventStages": {
+        "recognition": "OCR",
+        "expected": "活动关卡",
+        "roi": [
+            350,
+            1140,
+            210,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Events_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Events_PageReady": {
+        "recognition": "OCR",
+        "expected": "陨石陷阱|激光迷宫|导弹猎场",
+        "roi": [
+            20,
+            180,
+            360,
+            960
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Events_RunPlanner"
+        ]
+    },
+    "Events_RunPlanner": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSweepPlannerAction",
+        "custom_action_param": {
+            "mode": "event_stages",
+            "stages": [
+                "陨石陷阱",
+                "激光迷宫",
+                "导弹猎场"
+            ],
+            "verify_stamina": true
+        },
+        "next": [
+            "Boss_BackToChallenge"
+        ]
+    },
+    "Boss_BackToChallenge": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Boss_OpenBossMode",
+            "[JumpBack]Router_ClickBackButton",
+            "[JumpBack]Router_ClickHomeButton"
+        ]
+    },
+    "Boss_OpenBossMode": {
+        "recognition": "OCR",
+        "expected": "BOSS模式|BOSS",
+        "roi": [
+            155,
+            1140,
+            210,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Boss_PageReady"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Boss_PageReady": {
+        "recognition": "OCR",
+        "expected": "天龙座|白鸟座|天[马乌]座|仙女座|超限模式",
+        "roi": [
+            20,
+            260,
+            680,
+            980
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "Boss_RunPlanner"
+        ]
+    },
+    "Boss_RunPlanner": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSweepPlannerAction",
+        "custom_action_param": {
+            "mode": "boss_mode",
+            "skip_zero_remaining": true
+        },
+        "next": [
+            "EventsBoss_Finish"
+        ]
+    },
+    "EventsBoss_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "sweep_events_and_boss",
+            "label": "三大活动关卡 & BOSS 模式"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_TeamDaily": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "team_daily",
+            "label": "战队日常（捐献与领奖）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Team_OpenFromHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Team_OpenFromHome": {
+        "recognition": "OCR",
+        "expected": "战队",
+        "roi": [
+            540,
+            840,
+            180,
+            150
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "Team_RunDailyAction"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261127"
+        }
+    },
+    "Team_RunDailyAction": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTeamDailyAction",
+        "custom_action_param": {
+            "coin_donate_max": 3,
+            "diamond_donate_max": 0,
+            "enable_boss_expedition": true,
+            "allow_boss_battle": true,
+            "boss_battle_timeout_seconds": 180
+        },
+        "next": [
+            "Team_Finish"
+        ]
+    },
+    "Team_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "team_daily",
+            "label": "战队日常（捐献与征讨）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    }
+}

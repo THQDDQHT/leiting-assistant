@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from agent.actions.session_reporter import capture_task_evidence_image
+from agent.core.runtime_state import SESSION
+from agent.core.safety_guard import AssetSafetyGuard
+
+logger = logging.getLogger(__name__)
+
+
+def _ocr_click(context: Any, controller: Any, expected: str, roi: list[int], wait_s: float = 0.9) -> bool:
+    controller.post_screencap().wait()
+    image = controller.cached_image
+    detail = context.run_recognition(
+        "Helper_OcrRegion",
+        image,
+        pipeline_override={
+            "Helper_OcrRegion": {
+                "recognition": "OCR",
+                "expected": expected,
+                "roi": roi,
+            }
+        },
+    )
+    if detail and getattr(detail, "hit", False) and getattr(detail, "box", None):
+        x, y, w, h = detail.box
+        controller.post_click(x + w // 2, y + h // 2).wait()
+        if wait_s > 0:
+            time.sleep(wait_s)
+        return True
+    return False
+
+
+def _ocr_present(context: Any, controller: Any, expected: str, roi: list[int]) -> bool:
+    controller.post_screencap().wait()
+    image = controller.cached_image
+    detail = context.run_recognition(
+        "Helper_OcrRegion",
+        image,
+        pipeline_override={
+            "Helper_OcrRegion": {
+                "recognition": "OCR",
+                "expected": expected,
+                "roi": roi,
+            }
+        },
+    )
+    return bool(detail and getattr(detail, "hit", False))
+
+
+def _dismiss_reward_popups(context: Any, controller: Any, max_clicks: int = 5) -> None:
+    for _ in range(max_clicks):
+        if _ocr_click(context, controller, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|知道了", [120, 640, 480, 560], wait_s=0.9):
+            continue
+        if _ocr_present(context, controller, "恭喜获得|获得物品|合成成功", [120, 160, 480, 280]):
+            controller.post_click(360, 1080).wait()
+            time.sleep(0.8)
+            continue
+        break
+
+
+def _close_modal_until_gone(
+    context: Any,
+    controller: Any,
+    title_pattern: str,
+    title_roi: list[int],
+    close_xy: tuple[int, int] = (654, 140),
+    max_tries: int = 3,
+) -> None:
+    for _ in range(max_tries):
+        if not _ocr_present(context, controller, title_pattern, title_roi):
+            return
+        controller.post_click(close_xy[0], close_xy[1]).wait()
+        time.sleep(0.7)
+        _dismiss_reward_popups(context, controller, max_clicks=1)
+
+
+def _run_exp_synthesis_dialog(context: Any, controller: Any) -> int:
+    """在已打开的「经验合成」面板中依次合成魔方合成与残骸合成，返回成功触发次数。"""
+    synthesized = 0
+    for tab_name, tab_roi in (
+        ("魔方合成", [15, 1030, 185, 95]),
+        ("残骸合成", [180, 1030, 185, 95]),
+    ):
+        _ocr_click(context, controller, tab_name, tab_roi, wait_s=0.7)
+        for _ in range(3):
+            if not _ocr_click(context, controller, "^合成$", [400, 1030, 260, 105], wait_s=1.5):
+                break
+            synthesized += 1
+            _dismiss_reward_popups(context, controller)
+    # 关闭经验合成面板（实测蓝 X 在 (654, 140)）
+    _dismiss_reward_popups(context, controller)
+    _close_modal_until_gone(context, controller, "经验合成", [200, 100, 320, 80], (654, 140))
+    _dismiss_reward_popups(context, controller)
+    return synthesized
+
+
+def _run_equip_auto_synthesis(context: Any, controller: Any) -> int:
+    """在「装备合成」页面执行白色与绿色装备的自动合成。"""
+    if not _ocr_present(context, controller, "装备合成", [220, 150, 280, 75]):
+        return 0
+    rounds = 0
+    for tier_name, tier_roi in (
+        ("白色装备", [35, 1015, 160, 85]),
+        ("绿色装备", [175, 1015, 160, 85]),
+    ):
+        _ocr_click(context, controller, tier_name, tier_roi, wait_s=0.7)
+        if _ocr_click(context, controller, "自动合成", [145, 1145, 225, 105], wait_s=1.2):
+            # 实测弹窗为「将开始自动合成... 确认开始吗？」+ 右侧绿按钮「确 认」[390, 700, 225, 75]
+            if _ocr_click(context, controller, "确\\s*认|确\\s*定", [340, 660, 320, 160], wait_s=1.5):
+                rounds += 1
+                # 自动合成会持续多秒直到获得 S 装或材料不足，动态等待并清理结束提示
+                for _ in range(12):
+                    time.sleep(1.5)
+                    if _ocr_click(context, controller, "确\\s*认|确\\s*定|领取|继续|知道了", [120, 660, 520, 480], wait_s=0.8):
+                        continue
+                    if _ocr_present(context, controller, "恭喜获得|获得物品|合成完成|S装备", [100, 160, 520, 320]):
+                        controller.post_click(360, 1120).wait()
+                        time.sleep(0.8)
+                        continue
+                    if _ocr_present(context, controller, "自动合成", [145, 1145, 225, 105]):
+                        break
+            else:
+                # 若弹出材料不足等提示，先清理掉弹窗
+                _dismiss_reward_popups(context, controller)
+                if _ocr_present(context, controller, "确认开始吗|取消", [80, 460, 560, 360]):
+                    _ocr_click(context, controller, "取\\s*消", [90, 660, 270, 160], wait_s=0.7)
+            _dismiss_reward_popups(context, controller)
+    # 离开前兜底关闭任何未关闭的自动合成确认框
+    if _ocr_present(context, controller, "确认开始吗", [80, 460, 560, 240]):
+        _ocr_click(context, controller, "取\\s*消", [90, 660, 270, 160], wait_s=0.7)
+    return rounds
+
+
+try:
+    from maa.agent.agent_server import AgentServer
+    from maa.context import Context
+    from maa.custom_action import CustomAction
+
+    @AgentServer.custom_action("LtWarehouseCleanAction")
+    class LtWarehouseCleanAction(CustomAction):
+        """仓库智能维护与满包自动清理。
+
+        - `backpack_full_popup`：遇到「背包已满」弹窗时，优先点 Row 5「经验合成 -> 去合成」释放空间，
+          再按需点 Row 1「装备数量 -> 去合成」执行自动合成；
+        - `routine_maintain`：在仓库主界面依次执行「背包 -> 经验合成（魔方+残骸）」与「改造 -> 自动合成」，
+          残骸出售默认关闭，仅开启后按白名单执行。
+        """
+
+        def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+            param = json.loads(argv.custom_action_param or "{}") or {}
+            mode = str(param.get("mode", "routine_maintain"))
+            enable_exp_synth = bool(param.get("enable_exp_synthesis", True))
+            enable_equip_synth = bool(param.get("enable_equip_auto_synthesis", True))
+            enable_wreck_sale = bool(param.get("enable_wreck_sale", False))
+            whitelist = [str(w) for w in param.get("whitelist_wrecks", [])]
+            controller = context.tasker.controller
+
+            if mode == "backpack_full_popup":
+                if enable_exp_synth:
+                    # 实测 Row 5（经验合成 -> 去合成）中心坐标为 (520, 934)
+                    controller.post_click(520, 934).wait()
+                    time.sleep(1.1)
+                    count = _run_exp_synthesis_dialog(context, controller)
+                    SESSION.add_note(f"满包弹窗自动触发经验合成：执行 {count} 轮")
+                # 关闭背包已满弹窗（实测 X 在 (655, 182)）
+                controller.post_click(655, 182).wait()
+                time.sleep(0.6)
+                return True
+
+            exp_count = 0
+            equip_count = 0
+
+            # 1) 背包 -> 经验合成（魔方合成 + 残骸合成）
+            if enable_exp_synth:
+                if _ocr_click(context, controller, "背\\s*包", [0, 1175, 175, 95], wait_s=1.0):
+                    if _ocr_click(context, controller, "经验合成", [430, 1055, 145, 85], wait_s=1.0):
+                        exp_count = _run_exp_synthesis_dialog(context, controller)
+                    # 确保背包弹窗已彻底关闭
+                    _dismiss_reward_popups(context, controller)
+                    _close_modal_until_gone(context, controller, "背\\s*包", [200, 100, 320, 80], (654, 140))
+                    _dismiss_reward_popups(context, controller)
+
+            # 2) 改造 -> 自动合成（白/绿装）
+            if enable_equip_synth:
+                entered_mod = _ocr_click(context, controller, "改\\s*造", [340, 1140, 230, 115], wait_s=1.1)
+                if not entered_mod and _ocr_present(context, controller, "仓\\s*库", [240, 150, 240, 75]):
+                    controller.post_click(458, 1192).wait()
+                    time.sleep(1.1)
+                    entered_mod = True
+                if entered_mod:
+                    equip_count = _run_equip_auto_synthesis(context, controller)
+                    _ocr_click(context, controller, "返\\s*回", [540, 1170, 180, 105], wait_s=0.9)
+
+            if enable_wreck_sale:
+                allowed = [
+                    item
+                    for item in whitelist
+                    if AssetSafetyGuard.is_wreck_sale_allowed(
+                        item, sale_enabled=True, whitelist=whitelist
+                    )
+                ]
+                SESSION.add_note(f"仓库残骸白名单已校验（{len(allowed)} 项）")
+
+            ev_img = capture_task_evidence_image(controller, "warehouse_maintain", "done")
+            msg = f"经验合成 {exp_count} 轮，装备自动合成 {equip_count} 轮"
+            SESSION.add_note(f"仓库维护完成：{msg}")
+            SESSION.update_task_evidence(
+                "warehouse_maintain",
+                metrics={"经验合成轮数": exp_count, "装备自动合成轮数": equip_count},
+                status="completed" if (exp_count + equip_count) > 0 else "skipped",
+                message=msg,
+                evidence_image=ev_img,
+            )
+            return True
+
+except ImportError:  # pragma: no cover
+    LtWarehouseCleanAction = None  # type: ignore[assignment]

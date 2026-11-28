@@ -1,0 +1,307 @@
+{
+    "Session_InitConfig": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionInitAction",
+        "custom_action_param": {
+            "vip_no_ads": true
+        },
+        "max_hit": 1,
+        "next": [
+            "Session_InitDiamondBudget"
+        ],
+        "attach": {
+            "role": "session_bootstrap"
+        }
+    },
+    "Router_EnsureHome": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 35000,
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_CumulativeLoginClaim",
+            "[JumpBack]Popup_CumulativeLoginClose",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Router_IsAtHome",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ],
+        "on_error": [
+            "Router_RecordRecoverableFailure"
+        ]
+    },
+    "Router_IsAtHome": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 300,
+        "attach": {
+            "calibration_status": "verified_live_20261125",
+            "page": "home"
+        }
+    },
+    "Router_ClickHomeButton": {
+        "recognition": "OCR",
+        "expected": "^首页$",
+        "roi": [
+            0,
+            70,
+            120,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 900,
+        "post_wait_freezes": 450,
+        "max_hit": 5
+    },
+    "Router_ClickBackButton": {
+        "recognition": "OCR",
+        "expected": "^返回$",
+        "roi": [
+            540,
+            1170,
+            180,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 750,
+        "post_wait_freezes": 350,
+        "max_hit": 6
+    },
+    "Popup_CloseX": {
+        "recognition": "TemplateMatch",
+        "template": "popup_close_x.png",
+        "roi": [
+            520,
+            70,
+            195,
+            540
+        ],
+        "threshold": 0.76,
+        "action": "Click",
+        "post_delay": 550,
+        "max_hit": 8
+    },
+    "Popup_InterstellarCloseX": {
+        "recognition": "TemplateMatch",
+        "template": "interstellar_close_x.png",
+        "roi": [
+            580,
+            120,
+            140,
+            140
+        ],
+        "threshold": 0.76,
+        "action": "Click",
+        "post_delay": 550,
+        "max_hit": 4
+    },
+    "Popup_LoginQrRequired": {
+        "recognition": "OCR",
+        "expected": "扫码|二维码|微信登录|请登录",
+        "roi": [
+            80,
+            240,
+            560,
+            820
+        ],
+        "action": "Custom",
+        "custom_action": "LtLoginQrAlertAction",
+        "custom_action_param": {
+            "save_dir": "runtime/alerts"
+        },
+        "next": [
+            "Router_StopForManualLogin"
+        ]
+    },
+    "Router_StopForManualLogin": {
+        "recognition": "DirectHit",
+        "action": "StopTask"
+    },
+    "Popup_NetworkReconnect": {
+        "recognition": "OCR",
+        "expected": "重新连接|重试|网络异常",
+        "roi": [
+            120,
+            460,
+            480,
+            420
+        ],
+        "action": "Click",
+        "post_delay": 2000,
+        "max_hit": 5
+    },
+    "Popup_EventMatchLater": {
+        "recognition": "OCR",
+        "expected": "稍后参与",
+        "roi": [
+            80,
+            960,
+            560,
+            260
+        ],
+        "action": "Click",
+        "post_delay": 600,
+        "max_hit": 4
+    },
+    "Popup_RewardClaim": {
+        "recognition": "OCR",
+        "expected": "^领\\s*取$|^确\\s*定$|^继\\s*续$|^领取奖励$",
+        "roi": [
+            180,
+            990,
+            360,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 950,
+        "max_hit": 16
+    },
+    "Popup_TreasureChestTap": {
+        "recognition": "TemplateMatch",
+        "template": [
+            "treasure_chest_tap.png",
+            "treasure_chest_blue_tap.png"
+        ],
+        "roi": [
+            180,
+            720,
+            380,
+            340
+        ],
+        "threshold": 0.7,
+        "action": "Click",
+        "post_delay": 1800,
+        "post_wait_freezes": 400,
+        "max_hit": 6
+    },
+    "Popup_CumulativeLoginClaim": {
+        "recognition": "OCR",
+        "expected": "领取奖励",
+        "roi": [
+            180,
+            1020,
+            360,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 800,
+        "max_hit": 3,
+        "attach": {
+            "calibration_status": "verified_live_20261127"
+        }
+    },
+    "Popup_CumulativeLoginClose": {
+        "recognition": "OCR",
+        "expected": "^已领取$",
+        "roi": [
+            200,
+            1020,
+            320,
+            110
+        ],
+        "action": "Click",
+        "target": [
+            665,
+            178,
+            26,
+            26
+        ],
+        "post_delay": 700,
+        "max_hit": 3,
+        "attach": {
+            "calibration_status": "verified_live_20261127"
+        }
+    },
+    "Popup_ConfirmGeneric": {
+        "recognition": "OCR",
+        "expected": "我知道了|知道了|好的|^确\\s*认$|^确\\s*定$",
+        "roi": [
+            140,
+            620,
+            440,
+            560
+        ],
+        "action": "Click",
+        "post_delay": 600,
+        "max_hit": 6
+    },
+    "Popup_BackpackFull": {
+        "recognition": "OCR",
+        "expected": "背包已满|需要清理背包",
+        "roi": [
+            120,
+            140,
+            480,
+            320
+        ],
+        "action": "Custom",
+        "custom_action": "LtWarehouseCleanAction",
+        "custom_action_param": {
+            "mode": "backpack_full_popup",
+            "enable_exp_synthesis": true,
+            "enable_wreck_sale": false
+        },
+        "max_hit": 2
+    },
+    "Router_RecordRecoverableFailure": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_warning",
+            "task_name": "router_recovery",
+            "message": "页面路由超时未能回到首页，已安全跳过当前步骤。"
+        }
+    },
+    "Session_InitDiamondBudget": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionInitAction",
+        "custom_action_param": {},
+        "max_hit": 1,
+        "next": [
+            "Session_InitCombatMode"
+        ],
+        "attach": {
+            "role": "session_bootstrap"
+        }
+    },
+    "Session_InitCombatMode": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionInitAction",
+        "custom_action_param": {},
+        "max_hit": 1,
+        "next": [
+            "Session_InitWebhook"
+        ],
+        "attach": {
+            "role": "session_bootstrap"
+        }
+    },
+    "Session_InitWebhook": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionInitAction",
+        "custom_action_param": {},
+        "max_hit": 1,
+        "attach": {
+            "role": "session_bootstrap"
+        }
+    }
+}

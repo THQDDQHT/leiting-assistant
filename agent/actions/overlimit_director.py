@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+from agent.actions.combat_pilot import PilotConfig, run_single_battle
+from agent.actions.guarded_purchase import execute_guarded_purchase
+from agent.actions.session_reporter import capture_task_evidence_image
+from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_active_bgr
+from agent.core.ocr_utils import parse_progress_fraction
+from agent.core.runtime_state import SESSION
+from agent.recognitions.diamond_price_reco import ocr_region_texts
+
+logger = logging.getLogger(__name__)
+
+# 四星座超限空间站精确配置（720x1280 实测：F3_overlimit_stations_720x1280.png）
+# key -> (显示名, OCR 容错正则, 点击中心, 进度条「完成挑战: X/12」ROI)
+OVERLIMIT_STATIONS: dict[str, tuple[str, str, tuple[int, int], list[int]]] = {
+    "draco": ("天龙座", "天龙座", (200, 440), [85, 490, 260, 65]),
+    "cygnus": ("白鸟座", "白[鸟乌]座", (535, 600), [430, 650, 260, 65]),
+    "pegasus": ("天马座", "天[马乌]座", (200, 880), [85, 930, 260, 65]),
+    "andromeda": ("仙女座", "仙女座", (535, 1020), [430, 1070, 260, 65]),
+}
+
+BOARD_DISPLAY_NAMES = {k: v[0] for k, v in OVERLIMIT_STATIONS.items()}
+TIME_LOCK_KEYWORDS = ("开启时间", "未开启", "暂未开放", "尚未开启", "解锁时间")
+
+
+def is_stage_time_locked(texts: Sequence[str]) -> bool:
+    """判断超限关卡是否处于未来日期定时解锁状态（如「开启时间：11月27日」）。"""
+    merged = "".join(t.strip() for t in texts if t)
+    return any(tok in merged for tok in TIME_LOCK_KEYWORDS)
+
+
+@dataclass(frozen=True)
+class StationPlan:
+    board: str
+    current_slots: int
+    target_slots: int
+    normal_needed: int
+    overlimit_needed: int
+    estimated_max_diamond_cost: int
+
+    @property
+    def already_reached(self) -> bool:
+        return self.current_slots >= self.target_slots
+
+
+def plan_station_runs(
+    *,
+    board: str,
+    current_slots: int,
+    target_slots: int = 9,
+    stages_per_board: int = 6,
+    remaining_normal_stages: int | None = None,
+    use_max_trial: bool = True,
+    max_trial_cost: int = 200,
+) -> StationPlan:
+    """计算单个空间站达到目标槽位（如 9/12）所需的最优普通/超限场次分配。
+
+    优先消耗免费的普通挑战槽位；仅当剩余普通挑战不足以补齐目标时，
+    才安排超限挑战（并按配置计算 MAX 试用预计钻石成本）。
+    """
+    max_total_slots = stages_per_board * 2
+    clamped_current = max(0, min(current_slots, max_total_slots))
+    clamped_target = max(0, min(target_slots, max_total_slots))
+    deficit = max(0, clamped_target - clamped_current)
+
+    if deficit == 0:
+        return StationPlan(
+            board=board,
+            current_slots=clamped_current,
+            target_slots=clamped_target,
+            normal_needed=0,
+            overlimit_needed=0,
+            estimated_max_diamond_cost=0,
+        )
+
+    avail_normal = (
+        max(0, min(stages_per_board, remaining_normal_stages))
+        if remaining_normal_stages is not None
+        else max(0, stages_per_board - clamped_current)
+    )
+    normal_needed = min(deficit, avail_normal)
+    overlimit_needed = max(0, deficit - normal_needed)
+    estimated_cost = (overlimit_needed * max_trial_cost) if use_max_trial else 0
+
+    return StationPlan(
+        board=board,
+        current_slots=clamped_current,
+        target_slots=clamped_target,
+        normal_needed=normal_needed,
+        overlimit_needed=overlimit_needed,
+        estimated_max_diamond_cost=estimated_cost,
+    )
+
+
+try:
+    from maa.agent.agent_server import AgentServer
+    from maa.context import Context
+    from maa.custom_action import CustomAction
+
+    @AgentServer.custom_action("LtOverlimitDirectorAction")
+    class LtOverlimitDirectorAction(CustomAction):
+        """四星座超限模式实机调度器：自动识别定时锁关、先打免费普通挑战、再按需双帧 200 钻 MAX 试用超限挑战。"""
+
+        def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+            param = json.loads(argv.custom_action_param or "{}") or {}
+            boards: Sequence[str] = param.get(
+                "boards", ["draco", "cygnus", "pegasus", "andromeda"]
+            )
+            target_slots = int(param.get("target_slots_per_board", 9))
+            stages_per_board = int(param.get("stages_per_board", 6))
+            use_max_trial = bool(param.get("use_max_trial", True))
+            max_trial_cost = int(param.get("max_trial_cost", 200))
+            max_purchase_attempts = int(param.get("max_purchase_attempts", 16))
+            max_battles_per_run = int(param.get("max_battles_per_run", 36))
+            allow_40_revive = bool(param.get("allow_40_diamond_revive", False))
+            battle_timeout_s = float(param.get("battle_timeout_seconds", 180.0))
+
+            controller = context.tasker.controller
+            purchases_used = 0
+            battles_done = 0
+            wins_total = 0
+            had_time_lock = False
+            failed_boards: list[str] = []
+            station_summaries: list[str] = []
+
+            for board in boards:
+                if battles_done >= max_battles_per_run:
+                    break
+                meta = OVERLIMIT_STATIONS.get(board)
+                if not meta:
+                    continue
+                display_name, ocr_pattern, fallback_xy, progress_roi = meta
+
+                if not self._ensure_at_overlimit_hub(context, controller):
+                    failed_boards.append(display_name)
+                    SESSION.add_note(f"超限-{display_name}：未能回到超限四站总览，已跳过")
+                    break
+
+                current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                plan = plan_station_runs(
+                    board=board,
+                    current_slots=current_slots,
+                    target_slots=target_slots,
+                    stages_per_board=stages_per_board,
+                    use_max_trial=use_max_trial,
+                    max_trial_cost=max_trial_cost,
+                )
+                logger.info(
+                    "超限站点 %s 当前 %d/%d -> 目标 %d（计划普通 %d + 超限 %d）",
+                    display_name,
+                    plan.current_slots,
+                    stages_per_board * 2,
+                    plan.target_slots,
+                    plan.normal_needed,
+                    plan.overlimit_needed,
+                )
+                if plan.already_reached:
+                    station_summaries.append(f"{display_name}:{current_slots}/{stages_per_board * 2}(已达标)")
+                    continue
+
+                # 进入该空间站（阶段 1：优先打当前已开放的免费「普通挑战」）
+                if not self._enter_station(context, controller, ocr_pattern, fallback_xy):
+                    failed_boards.append(display_name)
+                    continue
+
+                normal_wins = 0
+                normal_locked = False
+                if plan.normal_needed > 0:
+                    normal_wins, b_cnt, normal_locked = self._run_station_normal_phase(
+                        context,
+                        controller,
+                        board=board,
+                        display_name=display_name,
+                        stages_per_board=stages_per_board,
+                        needed=plan.normal_needed,
+                        remaining_battle_budget=max_battles_per_run - battles_done,
+                        battle_timeout_s=battle_timeout_s,
+                        allow_40_revive=allow_40_revive,
+                    )
+                    battles_done += b_cnt
+                    wins_total += normal_wins
+                    had_time_lock = had_time_lock or normal_locked
+
+                # 返回总览核对真实「完成挑战: X/12」，绝不盲花 200 钻
+                self._exit_station_to_hub(context, controller)
+                current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+
+                # 阶段 2：若仍未达到目标槽位，进入打当前已开放的「超限挑战」
+                overlimit_wins = 0
+                ol_locked = False
+                stopped_reason = ""
+                if current_slots < target_slots and battles_done < max_battles_per_run:
+                    need_overlimit = target_slots - current_slots
+                    if self._enter_station(context, controller, ocr_pattern, fallback_xy):
+                        overlimit_wins, b_cnt, p_used, ol_locked, stopped_reason = self._run_station_overlimit_phase(
+                            context,
+                            controller,
+                            board=board,
+                            display_name=display_name,
+                            stages_per_board=stages_per_board,
+                            needed=need_overlimit,
+                            remaining_battle_budget=max_battles_per_run - battles_done,
+                            use_max_trial=use_max_trial,
+                            max_trial_cost=max_trial_cost,
+                            remaining_purchase_budget=max(0, max_purchase_attempts - purchases_used),
+                            battle_timeout_s=battle_timeout_s,
+                            allow_40_revive=allow_40_revive,
+                        )
+                        battles_done += b_cnt
+                        wins_total += overlimit_wins
+                        purchases_used += p_used
+                        had_time_lock = had_time_lock or ol_locked
+                        self._exit_station_to_hub(context, controller)
+                        current_slots = self._read_hub_progress(
+                            context, controller, progress_roi, stages_per_board * 2
+                        )
+                        if stopped_reason:
+                            SESSION.add_note(f"超限-{display_name}：{stopped_reason}")
+
+                if current_slots < target_slots and not (normal_locked or ol_locked) and stopped_reason:
+                    failed_boards.append(display_name)
+                tag = "(已清当前开放关)" if (current_slots < target_slots and (normal_locked or ol_locked) and not stopped_reason) else ""
+                station_summaries.append(
+                    f"{display_name}:{current_slots}/{stages_per_board * 2}(普通+{normal_wins},超限+{overlimit_wins}){tag}"
+                )
+
+            evidence_img = capture_task_evidence_image(controller, "challenge_overlimit", "hub")
+            summary_msg = (
+                f"共战 {battles_done} 场（胜 {wins_total} 场），MAX 试用 {purchases_used} 次｜"
+                + ("；".join(station_summaries) if station_summaries else "无站点操作")
+            )
+            SESSION.add_note(f"超限模式执行汇总：{summary_msg}")
+
+            if failed_boards:
+                status = "incomplete"
+            elif battles_done == 0:
+                status = "skipped"
+                if had_time_lock:
+                    summary_msg = f"当前已开放关卡均已通关（其余关卡未到开启时间）｜{summary_msg}"
+            else:
+                status = "completed"
+
+            SESSION.update_task_evidence(
+                "challenge_overlimit",
+                metrics={
+                    "参战场次": battles_done,
+                    "胜利场次": wins_total,
+                    "MAX试用次数": purchases_used,
+                },
+                status=status,
+                message=summary_msg,
+                evidence_image=evidence_img,
+            )
+            return True
+
+        @staticmethod
+        def _is_at_overlimit_hub(context: Any, img: Any) -> bool:
+            """兼容 PP-OCRv5 把「超限模式」误识为「稻限模式」，结合「完成挑战」进度条双重确认总览页。"""
+            hdr, _ = ocr_region_texts(context, img, [140, 170, 440, 120])
+            hdr_merged = "".join(hdr)
+            if "超限模式" in hdr_merged or "限模式" in hdr_merged or "活动时间" in hdr_merged:
+                return True
+            mid, _ = ocr_region_texts(context, img, [60, 460, 620, 660])
+            if "完成挑战" in "".join(mid):
+                return True
+            return False
+
+        @classmethod
+        def _ensure_at_overlimit_hub(cls, context: Any, controller: Any) -> bool:
+            for _ in range(8):
+                controller.post_screencap().wait()
+                img = controller.cached_image
+                if cls._is_at_overlimit_hub(context, img):
+                    return True
+                # 若仍在 BOSS 模式总览，点底部「超限模式」
+                ol = _collect_ocr_boxes(context, img, "超限模式", [160, 1130, 400, 115])
+                if ol:
+                    x, y, w, h, _ = ol[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.3)
+                    continue
+                # 若不慎多退一步到了闯关模式，先点「BOSS模式」再进超限模式
+                boss_btn = _collect_ocr_boxes(context, img, "BOSS模式", [155, 1140, 210, 110])
+                if boss_btn:
+                    x, y, w, h, _ = boss_btn[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.1)
+                    continue
+                # 关闭可能残留的「超限挑战」弹窗
+                popup_hdr, _ = ocr_region_texts(context, img, [200, 375, 320, 75])
+                if "超限挑战" in "".join(popup_hdr):
+                    controller.post_click(654, 412).wait()
+                    time.sleep(0.8)
+                    continue
+                # 清理弹窗或返回
+                pop = _collect_ocr_boxes(
+                    context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|知道了", [100, 660, 560, 520]
+                )
+                if pop:
+                    x, y, w, h, _ = pop[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(0.8)
+                    continue
+                back = _collect_ocr_boxes(context, img, "返\\s*回", [540, 1170, 180, 110])
+                if back:
+                    x, y, w, h, _ = back[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.1)
+                    continue
+                time.sleep(0.5)
+            return False
+
+        @staticmethod
+        def _read_hub_progress(context: Any, controller: Any, roi: list[int], max_total: int) -> int:
+            controller.post_screencap().wait()
+            texts, _ = ocr_region_texts(context, controller.cached_image, roi)
+            frac = parse_progress_fraction(" ".join(texts), max_total=max_total)
+            return frac.current if frac is not None else 0
+
+        @staticmethod
+        def _enter_station(
+            context: Any,
+            controller: Any,
+            ocr_pattern: str,
+            fallback_xy: tuple[int, int],
+        ) -> bool:
+            controller.post_screencap().wait()
+            hits = _collect_ocr_boxes(context, controller.cached_image, ocr_pattern, [20, 260, 680, 860])
+            if hits:
+                x, y, w, h, _ = hits[0]
+                controller.post_click(x + w // 2, y + h // 2).wait()
+            else:
+                controller.post_click(fallback_xy[0], fallback_xy[1]).wait()
+            time.sleep(1.4)
+            # 确认进入了关卡详情页（底部出现「普通挑战」或「超限挑战」）
+            controller.post_screencap().wait()
+            btns = _collect_ocr_boxes(context, controller.cached_image, "普通挑战|超限挑战", [140, 1135, 440, 105])
+            return bool(btns)
+
+        @classmethod
+        def _exit_station_to_hub(cls, context: Any, controller: Any) -> None:
+            for _ in range(6):
+                controller.post_screencap().wait()
+                img = controller.cached_image
+                if cls._is_at_overlimit_hub(context, img):
+                    return
+                # 先关可能未关的「超限挑战」弹窗 (654, 412)
+                popup_hdr, _ = ocr_region_texts(context, img, [200, 375, 320, 75])
+                if "超限挑战" in "".join(popup_hdr):
+                    controller.post_click(654, 412).wait()
+                    time.sleep(0.8)
+                    continue
+                # 若仍在结算页（「继续」），先点「继续」返回关卡页
+                cont = _collect_ocr_boxes(context, img, "^继\\s*续$|^确\\s*定$|^确\\s*认$|^领\\s*取$", [160, 960, 400, 220])
+                if cont:
+                    x, y, w, h, _ = cont[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.1)
+                    continue
+                back = _collect_ocr_boxes(context, img, "返\\s*回", [540, 1170, 180, 110])
+                if back:
+                    x, y, w, h, _ = back[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.2)
+                    continue
+                controller.post_click(630, 1225).wait()
+                time.sleep(1.0)
+
+        def _run_station_normal_phase(
+            self,
+            context: Any,
+            controller: Any,
+            *,
+            board: str,
+            display_name: str,
+            stages_per_board: int,
+            needed: int,
+            remaining_battle_budget: int,
+            battle_timeout_s: float,
+            allow_40_revive: bool,
+        ) -> tuple[int, int, bool]:
+            wins = 0
+            battles = 0
+            hit_time_lock = False
+            for stage_idx in range(stages_per_board):
+                if wins >= needed or battles >= remaining_battle_budget:
+                    break
+                if stage_idx > 0:
+                    controller.post_click(685, 560).wait()
+                    time.sleep(0.9)
+
+                controller.post_screencap().wait()
+                img = controller.cached_image
+
+                # 优先检查是否未到日期开启时间（如「开启时间：11月29日」），覆盖中下部至按钮区
+                stage_info_texts, _ = ocr_region_texts(context, img, [30, 480, 660, 760])
+                if is_stage_time_locked(stage_info_texts):
+                    logger.info("超限站点 %s 第 %d 关未到开启时间，结束普通阶段遍历", display_name, stage_idx + 1)
+                    hit_time_lock = True
+                    break
+
+                normal_roi = [155, 1145, 205, 85]
+                left_card_texts, _ = ocr_region_texts(context, img, [25, 840, 330, 290])
+                left_merged = "".join(left_card_texts)
+                if any(k in left_merged for k in ("已完成", "已通过", "已领取", "挑战成功", "已通关", "成功")):
+                    continue
+                if not is_orange_button_active_bgr(img, normal_roi):
+                    continue
+
+                controller.post_click(260, 1190).wait()
+                time.sleep(1.6)
+                # 若弹出二次确认框则点「挑战/确定」
+                self._click_optional_start_confirm(context, controller)
+
+                outcome = run_single_battle(
+                    context,
+                    controller=controller,
+                    mode=f"overlimit_normal_{board}",
+                    battle_timeout_seconds=battle_timeout_s,
+                    wait_combat_start_seconds=16.0,
+                    poll_hz=5.0,
+                    cfg=PilotConfig(),
+                    allow_40_revive=allow_40_revive,
+                )
+                if outcome.started:
+                    self._wait_return_to_station_detail(context, controller)
+                    battles += 1
+                    if outcome.result != "defeat":
+                        wins += 1
+                else:
+                    # 未能开战（例如关卡锁住或异常弹窗），不要乱点 (360, 1120)，直接跳出防空耗
+                    logger.info("超限站点 %s 第 %d 关普通挑战未触发开战，停止后续尝试", display_name, stage_idx + 1)
+                    break
+            return wins, battles, hit_time_lock
+
+        def _run_station_overlimit_phase(
+            self,
+            context: Any,
+            controller: Any,
+            *,
+            board: str,
+            display_name: str,
+            stages_per_board: int,
+            needed: int,
+            remaining_battle_budget: int,
+            use_max_trial: bool,
+            max_trial_cost: int,
+            remaining_purchase_budget: int,
+            battle_timeout_s: float,
+            allow_40_revive: bool,
+        ) -> tuple[int, int, int, bool, str]:
+            wins = 0
+            battles = 0
+            purchases = 0
+            hit_time_lock = False
+            stopped_reason = ""
+
+            for stage_idx in range(stages_per_board):
+                if wins >= needed or battles >= remaining_battle_budget:
+                    break
+                if stage_idx > 0:
+                    controller.post_click(685, 560).wait()
+                    time.sleep(0.9)
+
+                controller.post_screencap().wait()
+                img = controller.cached_image
+
+                stage_info_texts, _ = ocr_region_texts(context, img, [30, 480, 660, 760])
+                if is_stage_time_locked(stage_info_texts):
+                    logger.info("超限站点 %s 第 %d 关未到开启时间，结束超限阶段遍历", display_name, stage_idx + 1)
+                    hit_time_lock = True
+                    break
+
+                right_card_texts, _ = ocr_region_texts(context, img, [365, 840, 330, 290])
+                right_merged = "".join(right_card_texts)
+                if any(k in right_merged for k in ("已完成", "已通过", "已领取", "挑战成功", "已通关", "成功")):
+                    continue
+
+                ol_roi = [365, 1145, 205, 85]
+                if not is_orange_button_active_bgr(img, ol_roi):
+                    continue
+
+                # 点击「超限挑战」打开弹窗（F5_overlimit_max_popup_720x1280.png）
+                controller.post_click(465, 1190).wait()
+                time.sleep(1.3)
+
+                if use_max_trial:
+                    # 若本关此前已购买/启用 MAX 试用，直接点「挑战」开战，绝不重复扣 200 钻
+                    controller.post_screencap().wait()
+                    trial_bar, _ = ocr_region_texts(context, controller.cached_image, [30, 890, 660, 115])
+                    already_unlocked = any(
+                        k in "".join(trial_bar) for k in ("已激活", "已购买", "已试用", "试用中", "已启用")
+                    )
+                    if not already_unlocked:
+                        if purchases >= remaining_purchase_budget:
+                            controller.post_click(654, 412).wait()
+                            time.sleep(0.7)
+                            stopped_reason = "已达单次运行 MAX 试用购买次数上限"
+                            break
+
+                        ok, _, reason = execute_guarded_purchase(
+                            context,
+                            action_kind=f"overlimit_max_{board}",
+                            allowed_costs=[max_trial_cost],
+                            required_keywords=["超限挑战", "试用"],
+                            context_roi=[30, 380, 660, 620],
+                            price_roi=[500, 915, 175, 75],
+                            buy_target=[585, 952],
+                            post_click_wait=1.5,
+                            controller=controller,
+                        )
+                        if not ok:
+                            controller.post_click(654, 412).wait()
+                            time.sleep(0.7)
+                            stopped_reason = f"MAX 护栏未通过，不降级强打：{reason}"
+                            break
+                        purchases += 1
+
+                    # 买完（或已拥有）MAX 试用后，若仍停在「超限挑战」弹窗，必须点击中间黄色「挑战」(360, 800) 开战！
+                    controller.post_screencap().wait()
+                    ch_hits = _collect_ocr_boxes(context, controller.cached_image, "^挑\\s*战$", [210, 740, 300, 120])
+                    if ch_hits:
+                        cx, cy, cw, ch, _ = ch_hits[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(1.5)
+                    self._click_optional_start_confirm(context, controller)
+                else:
+                    # 不花钻：点弹窗中间免费「挑战」按钮 (360, 800)
+                    controller.post_click(360, 800).wait()
+                    time.sleep(1.5)
+                    self._click_optional_start_confirm(context, controller)
+
+                logger.info("超限站点 %s 第 %d 关准备启动自动战斗", display_name, stage_idx + 1)
+                outcome = run_single_battle(
+                    context,
+                    controller=controller,
+                    mode=f"overlimit_max_{board}" if use_max_trial else f"overlimit_free_{board}",
+                    battle_timeout_seconds=battle_timeout_s,
+                    wait_combat_start_seconds=18.0,
+                    poll_hz=5.0,
+                    cfg=PilotConfig(),
+                    allow_40_revive=allow_40_revive,
+                )
+                if outcome.started:
+                    self._wait_return_to_station_detail(context, controller)
+                    battles += 1
+                    if outcome.result != "defeat":
+                        wins += 1
+                else:
+                    # 关闭可能仍打开的超限弹窗
+                    controller.post_click(654, 412).wait()
+                    time.sleep(0.7)
+                    stopped_reason = f"第 {stage_idx + 1} 关超限挑战未触发开战"
+                    break
+
+            return wins, battles, purchases, hit_time_lock, stopped_reason
+
+        @staticmethod
+        def _click_optional_start_confirm(context: Any, controller: Any) -> None:
+            for _ in range(2):
+                controller.post_screencap().wait()
+                hits = _collect_ocr_boxes(
+                    context,
+                    controller.cached_image,
+                    "继续战斗|继续出击|直接出击|仍要挑战|^确\\s*定$|^确\\s*认$|^开始挑战$|^出\\s*击$",
+                    [40, 560, 640, 480],
+                )
+                if not hits:
+                    break
+                x, y, w, h, txt = hits[0]
+                logger.info("超限开战确认弹窗点击：%s @ (%d, %d)", txt, x + w // 2, y + h // 2)
+                controller.post_click(x + w // 2, y + h // 2).wait()
+                time.sleep(1.3)
+
+        @staticmethod
+        def _wait_return_to_station_detail(context: Any, controller: Any) -> None:
+            # 实测战斗胜利飞离 + 得分滚动动画需 10-14s 才弹出「继续」按钮，必须耐心等回关卡详情页！
+            for step in range(22):
+                controller.post_screencap().wait()
+                img = controller.cached_image
+                if _collect_ocr_boxes(context, img, "普通挑战|超限挑战", [140, 1135, 440, 105]):
+                    return
+                btn = _collect_ocr_boxes(
+                    context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|领取奖励|知道了", [100, 660, 560, 520]
+                )
+                if btn:
+                    x, y, w, h, _ = btn[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(1.1)
+                    continue
+                if step % 2 == 0:
+                    controller.post_click(360, 1120).wait()
+                time.sleep(1.0)
+
+except ImportError:  # pragma: no cover
+    LtOverlimitDirectorAction = None  # type: ignore[assignment]
