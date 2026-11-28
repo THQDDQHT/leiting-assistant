@@ -85,6 +85,7 @@
   - `tap`、`swipe`、`click_text`、`dismiss_popups` 支持 `return_screen=True` 单轮操作后直接附带最新截图与资源栏解析；修复顶部倒计时与体力合并文本（如 `"1:10 114/120"`）解析；
   - 开启 `set_auto_combat_watcher(enabled=True)` 后，无论是人工点击还是 AI 操纵进入任意战斗（含新活动关卡），后台守护线程均会在 ~1s 内自动触发 RTX 5060 Ti YOLO11n 避弹、护盾/爆弹、VIP 免费复活与战后方程/结算（守护默认关闭以免与 MFAAvalonia 日常冲突，按需开启）；
   - 已将 `mcp-leiting`（`http://127.0.0.1:8771/mcp`, `toolCallTimeoutMs: 600000`）挂载至 Windows `C:\Users\HQD\.dsh\profiles\{web,headless,desktop}\cordis.patch.yml`（均保留 `.yml.bak` 备份，重启 `dsh` 即可使用）。
+  - **无窗口守护加固（VBS + 轮转日志）**：`LeitingAssistantMcp` 改用 `wscript.exe //B //Nologo tools\mcp\launch_mcp.vbs` 无黑框拉起 `tools\run_mcp_server.py --log-file runtime\mcp_server.log`（含失败自动重启），彻底避免误关终端窗口导致 `dsh` 连不上 8771。
 - **GitHub 公开仓库与双端协作约定**：
   - 公开仓库：`https://github.com/THQDDQHT/leiting-assistant`（`main` 分支）；
   - 后续所有代码改动与实机测试均在 Windows `THQD`（`H:\GameScripts\leiting-assistant`）进行，Mac（`/Users/torchz/myprojects/leiting-assistant`）仅通过 `git pull` 同步源码。
