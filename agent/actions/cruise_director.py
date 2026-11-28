@@ -196,8 +196,8 @@ try:
                     cont_btn = _collect_ocr_boxes(
                         context,
                         controller.cached_image,
-                        "继续战斗|直接出击|仍要挑战|确\\s*认|确\\s*定",
-                        [40, 600, 640, 440],
+                        "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^仍\\s*要\\s*挑\\s*战$|^确\\s*认$|^确\\s*定$",
+                        [40, 680, 640, 380],
                     )
                     if cont_btn:
                         kx, ky, kw, kh, _ = cont_btn[0]

@@ -264,7 +264,7 @@ try:
                 time.sleep(1.8)
                 # 兼容「继续战斗 / 确定」战前提示（含未装备战术武装提示）
                 for _ in range(2):
-                    if _click_ocr(context, controller, "继续战斗|继续出击|直接出击|^确\\s*认$|^确\\s*定$|^出\\s*击$", [80, 600, 560, 440], wait_s=1.5):
+                    if _click_ocr(context, controller, "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^确\\s*认$|^确\\s*定$|^出\\s*击$", [80, 680, 560, 380], wait_s=1.5):
                         continue
                     break
 

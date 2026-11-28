@@ -111,6 +111,7 @@ def run_yolo_battle(
     combat_started = False
     non_combat_streak = 0
     lobby_confirm_streak = 0
+    pre_confirm_clicks = 0
     player_pos = (360.0, 995.0)
     infer_ms_sum = 0.0
     dodge_frames = 0
@@ -284,9 +285,9 @@ def run_yolo_battle(
                         detector.reset()
                     continue
 
-            # 开战前兜底处理「预设原晶失效 / 方案异常 -> 继续战斗」阻断弹窗
-            if not combat_started and context is not None:
-                warn_texts, _ = ocr_region_texts(context, image, [60, 260, 600, 360])
+            # 开战前兜底处理「预设原晶失效 / 方案异常 -> 继续战斗」阻断弹窗（严格整词 + 按钮区 ROI + 最多 4 次防死循环）
+            if not combat_started and context is not None and pre_confirm_clicks < 4:
+                warn_texts, _ = ocr_region_texts(context, image, [60, 400, 600, 320])
                 if any(k in "".join(warn_texts) for k in ("原晶失效", "方案异常", "失效原晶")):
                     cont_hit = context.run_recognition(
                         "Helper_OcrRegion",
@@ -294,13 +295,20 @@ def run_yolo_battle(
                         pipeline_override={
                             "Helper_OcrRegion": {
                                 "recognition": "OCR",
-                                "expected": "继续战斗|继续出击|直接出击",
-                                "roi": [40, 560, 640, 480],
+                                "expected": "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$",
+                                "roi": [40, 680, 640, 400],
                             }
                         },
                     )
                     if cont_hit and getattr(cont_hit, "hit", False) and getattr(cont_hit, "box", None):
                         cx, cy, cw, ch = cont_hit.box
+                        pre_confirm_clicks += 1
+                        logger.info(
+                            "开战前确认弹窗兜底点击 (%d/4) @ (%d, %d)",
+                            pre_confirm_clicks,
+                            cx + cw // 2,
+                            cy + ch // 2,
+                        )
                         ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
                         time.sleep(1.4)
                         continue

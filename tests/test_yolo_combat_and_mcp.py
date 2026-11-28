@@ -359,3 +359,101 @@ def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_16_tools(tmp_pa
             "record_combat_frames",
         }
         assert expected_16.issubset(names), f"missing tools: {expected_16 - names}"
+
+
+def test_confirm_handlers_never_click_crystal_popup_body_prose(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.actions.overlimit_director import LtOverlimitDirectorAction
+    from agent.combat import yolo_pilot
+
+    # 1) OverlimitDirector: 传入真实日志中的正文框 (y=636) 与按钮框 (y=773)，必须点按钮 (509, 792) 而非正文 (359, 651)
+    if LtOverlimitDirectorAction is not None:
+        ctrl = MagicMock()
+        ctrl.cached_image = np.zeros((1280, 720, 3), dtype=np.uint8)
+        ctrl.post_screencap.return_value.wait.return_value = None
+        ctrl.post_click.return_value.wait.return_value = None
+        seen_overrides: list[dict] = []
+
+        def fake_reco(node, img, pipeline_override=None):
+            seen_overrides.append(pipeline_override or {})
+            if len(seen_overrides) == 1:
+                return SimpleNamespace(
+                    hit=True,
+                    filtered_results=[
+                        SimpleNamespace(box=[447, 773, 124, 39], text="继续战斗"),
+                    ],
+                    all_results=[],
+                    best_result=None,
+                )
+            return SimpleNamespace(hit=False, filtered_results=[], all_results=[], best_result=None)
+
+        ctx = MagicMock()
+        ctx.run_recognition.side_effect = fake_reco
+        LtOverlimitDirectorAction._click_optional_start_confirm(ctx, ctrl)
+        assert seen_overrides[0]["Helper_OcrRegion"]["roi"] == [40, 680, 640, 400]
+        assert "^继\\s*续\\s*战\\s*斗$" in seen_overrides[0]["Helper_OcrRegion"]["expected"]
+        ctrl.post_click.assert_called_once_with(509, 792)
+
+    # 2) yolo_pilot: 按钮区 ROI y>=680 + 整词正则 + 最多点 4 次兜底，不可死循环至 battle_timeout
+    monkeypatch.setattr(yolo_pilot.time, "sleep", lambda _s: None)
+    ctrl2 = MagicMock()
+    ctrl2.cached_image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    ctrl2.post_screencap.return_value.wait.return_value = None
+    ctrl2.post_click.return_value.wait.return_value = None
+
+    btn_overrides: list[dict] = []
+
+    def fake_yolo_reco(node, img, pipeline_override=None):
+        cfg = (pipeline_override or {}).get("Helper_OcrRegion", {})
+        exp = cfg.get("expected", "")
+        if "继\\s*续\\s*战\\s*斗" in exp:
+            btn_overrides.append(cfg)
+            return SimpleNamespace(hit=True, box=[447, 773, 124, 39])
+        if cfg.get("roi") == [60, 400, 600, 320]:
+            return SimpleNamespace(
+                hit=True,
+                all_results=[SimpleNamespace(box=[94, 592, 337, 30], text="您的预设方案存在失效原晶")],
+                filtered_results=[SimpleNamespace(box=[94, 592, 337, 30], text="您的预设方案存在失效原晶")],
+                best_result=None,
+            )
+        return SimpleNamespace(hit=False, box=None, all_results=[], filtered_results=[], best_result=None)
+
+    ctx2 = MagicMock()
+    ctx2.run_recognition.side_effect = fake_yolo_reco
+    tel = yolo_pilot.run_yolo_battle(
+        ctx2,
+        mode="overlimit_test_cap",
+        controller=ctrl2,
+        model_path=tmp_path / "missing_cap.pt",
+        battle_timeout_seconds=30.0,
+        wait_combat_start_seconds=0.05,
+    )
+    assert tel.result == "never_started"
+    assert len(btn_overrides) == 4
+    assert all(cfg["roi"] == [40, 680, 640, 400] for cfg in btn_overrides)
+    assert ctrl2.post_click.call_count == 4
+    for call in ctrl2.post_click.call_args_list:
+        assert call.args == (509, 792)
+
+    # 3) MCP dismiss_popups: 忽略含「继续战斗/继续出击」的正文句，只点独立「继续战斗」按钮
+    rt = LeitingMcpRuntime(project_root=tmp_path)
+    ctrl3 = MagicMock()
+    ctrl3.cached_image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    ctrl3.post_screencap.return_value.wait.return_value = None
+    ctrl3.post_click.return_value.wait.return_value = None
+    rt._controller = ctrl3
+    rt._tasker = MagicMock()
+    rt._ensure_connected = MagicMock()
+    rt._run_ocr_boxes = MagicMock(
+        return_value=[
+            {"text": "您的预设方案存在失效原晶", "box": [94, 592, 337, 30], "center": [262, 607], "score": 0.99},
+            {"text": "效)，是否以预设方案继续出击？", "box": [162, 636, 394, 30], "center": [359, 651], "score": 0.96},
+            {"text": "点继续战斗将忽略失效原晶", "box": [110, 660, 420, 30], "center": [320, 675], "score": 0.95},
+            {"text": "修改预设", "box": [148, 776, 124, 36], "center": [210, 794], "score": 0.99},
+            {"text": "继续战斗", "box": [447, 773, 124, 39], "center": [509, 792], "score": 0.99},
+        ]
+    )
+    dres = rt.dismiss_popups(max_clicks=1)
+    assert dres["clicks"] == 1
+    assert dres["clicked"][0]["pos"] == [509, 792]
+    ctrl3.post_click.assert_called_once_with(509, 792)

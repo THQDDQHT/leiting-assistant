@@ -565,14 +565,16 @@ try:
         def _click_optional_start_confirm(context: Any, controller: Any) -> None:
             for _ in range(2):
                 controller.post_screencap().wait()
+                # 仅在弹窗按钮区 (y >= 680) 精确匹配整词按钮标签，避免命中正文「是否以预设方案继续出击？」(y≈636)
                 hits = _collect_ocr_boxes(
                     context,
                     controller.cached_image,
-                    "继续战斗|继续出击|直接出击|仍要挑战|^确\\s*定$|^确\\s*认$|^开始挑战$|^出\\s*击$",
-                    [40, 560, 640, 480],
+                    "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^仍\\s*要\\s*挑\\s*战$|^确\\s*定$|^确\\s*认$|^开\\s*始\\s*挑\\s*战$|^出\\s*击$",
+                    [40, 680, 640, 400],
                 )
                 if not hits:
                     break
+                hits.sort(key=lambda b: (0 if "继续战斗" in b[4].replace(" ", "") else 1, -b[1]))
                 x, y, w, h, txt = hits[0]
                 logger.info("超限开战确认弹窗点击：%s @ (%d, %d)", txt, x + w // 2, y + h // 2)
                 controller.post_click(x + w // 2, y + h // 2).wait()

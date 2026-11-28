@@ -453,7 +453,7 @@ class LeitingMcpRuntime:
         stopped_by_guard = False
         guard_reason = ""
         safe_patterns = (
-            r"我知道了|知道了|稍后参与|继续战斗|点击继续|点击屏幕继续",
+            r"我知道了|知道了|稍后参与|^继\s*续\s*战\s*斗$|点击继续|点击屏幕继续",
             r"领取奖励|全部领取|一键领取",
             r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$",
         )
@@ -881,6 +881,7 @@ class LeitingMcpRuntime:
             tracker.reset()
             detector.reset()
         non_hp_streak = 0
+        pre_confirm_clicks = 0
         last_ocr_ts = 0.0
         last_flush_ts = 0.0
         player_pos = (360.0, 960.0)
@@ -1073,18 +1074,19 @@ class LeitingMcpRuntime:
                         self._controller.post_click(360, 1120).wait()
                         time.sleep(0.5)
                 else:
-                    # 开战前自动点掉「预设原晶失效 / 方案异常 -> 继续战斗」阻断弹窗
-                    if any(k in merged for k in ("原晶失效", "方案异常", "失效原晶")):
+                    # 开战前自动点掉「预设原晶失效 / 方案异常 -> 继续战斗」阻断弹窗（严格整词 + 按钮区 y>=680 + 最多 4 次）
+                    if pre_confirm_clicks < 4 and any(k in merged for k in ("原晶失效", "方案异常", "失效原晶")):
                         cont_btn = next(
                             (
                                 it
                                 for it in items
-                                if 560 <= it["box"][1] <= 1040
-                                and re.search(r"继续战斗|继续出击|直接出击", it["text"])
+                                if 680 <= it["box"][1] <= 1040
+                                and re.fullmatch(r"继\s*续\s*战\s*斗|继\s*续\s*出\s*击|直\s*接\s*出\s*击", it["text"].strip())
                             ),
                             None,
                         )
                         if cont_btn is not None:
+                            pre_confirm_clicks += 1
                             self._controller.post_click(*cont_btn["center"]).wait()
                             time.sleep(1.3)
                             continue
