@@ -24,6 +24,7 @@
             "[JumpBack]Popup_NetworkReconnect",
             "[JumpBack]Popup_EventMatchLater",
             "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_AutoWheelStop",
             "[JumpBack]Popup_RewardClaim",
             "[JumpBack]Popup_CumulativeLoginClaim",
             "[JumpBack]Popup_CumulativeLoginClose",
@@ -157,6 +158,25 @@
         "action": "Click",
         "post_delay": 600,
         "max_hit": 4
+    },
+    "Popup_AutoWheelStop": {
+        "recognition": "OCR",
+        "expected": "是否停止自动转盘",
+        "roi": [
+            140,
+            460,
+            440,
+            180
+        ],
+        "action": "Click",
+        "target": [
+            440,
+            715,
+            115,
+            45
+        ],
+        "post_delay": 800,
+        "max_hit": 3
     },
     "Popup_RewardClaim": {
         "recognition": "OCR",

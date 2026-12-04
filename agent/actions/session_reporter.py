@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,12 @@ from agent.core.notifier import send_webhook_notification
 from agent.core.runtime_state import SESSION
 
 logger = logging.getLogger(__name__)
+
+
+def _audit_directory() -> Path:
+    directory = Path("runtime") / "audit" / SESSION.run_id
+    job = os.environ.get("LEITING_JOB_ID")
+    return directory / job if job else directory
 
 
 def save_bgr_screenshot(image: Any, out_path: Path) -> Path | None:
@@ -49,7 +56,7 @@ def capture_task_evidence_image(
             return ""
         safe_task = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in task_name)
         stamp = datetime.now().strftime("%H%M%S")
-        rel = Path("runtime") / "audit" / SESSION.run_id / f"{safe_task}_{tag}_{stamp}.jpg"
+        rel = _audit_directory() / f"{safe_task}_{tag}_{stamp}.jpg"
         saved = save_audit_jpeg(img, rel)
         return saved.as_posix() if saved is not None else ""
     except Exception as exc:  # pragma: no cover
@@ -142,7 +149,7 @@ try:
                     if snap.has_any():
                         res_dict = snap.to_dict()
                     safe_task = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in task_name)
-                    rel = Path("runtime") / "audit" / SESSION.run_id / f"{safe_task}_before.jpg"
+                    rel = _audit_directory() / f"{safe_task}_before.jpg"
                     saved = save_audit_jpeg(image, rel)
                     img_rel = saved.as_posix() if saved is not None else ""
                 SESSION.start_task(
@@ -209,6 +216,25 @@ try:
                 "task_skipped": "skipped",
             }
             status = status_map.get(event, "warning")
+            evidence_keys={"configure_boss_rewards":"分站三格及主UP已复核","daily_equipment_growth":"已装备","daily_rotating_events":"惊雷入阵",
+                           "sweep_advance_materials":"各星库存","sweep_boss_quote":"BOSS回执"}
+            if event=="task_completed" and task_name in evidence_keys:
+                record=SESSION.task_results.get(task_name)
+                if not record or evidence_keys[task_name] not in record.metrics:
+                    status="incomplete"
+                    message="未收到模块实机回执"
+            if task_name == "sweep_hero_and_levels" and status == "completed":
+                record = SESSION.task_results.get(task_name)
+                if not record or record.status == "running":
+                    status = "incomplete"
+                    message = "扫荡流程结束前未确认遍历结果"
+            if task_name == "daily_treasure_hunt" and status == "completed":
+                record = SESSION.task_results.get(task_name)
+                missing = [k for k in ("免费宝箱", "免费转盘") if not record or k not in record.metrics]
+                if missing:
+                    SESSION.update_task_evidence(task_name, metrics={k: "可领状态未核实" for k in missing})
+                    message = "、".join(missing) + "缺少免费次数或奖励回执"
+                    status = "incomplete"
 
             res_after: dict[str, int | None] | None = None
             after_rel = ""
@@ -219,7 +245,7 @@ try:
                 if snap.has_any():
                     res_after = snap.to_dict()
                 safe_task = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in task_name)
-                rel = Path("runtime") / "audit" / SESSION.run_id / f"{safe_task}_after.jpg"
+                rel = _audit_directory() / f"{safe_task}_after.jpg"
                 saved = save_audit_jpeg(image, rel)
                 after_rel = saved.as_posix() if saved is not None else ""
 

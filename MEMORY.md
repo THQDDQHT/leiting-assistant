@@ -91,11 +91,39 @@
   - 公开仓库：`https://github.com/THQDDQHT/leiting-assistant`（`main` 分支）；
   - 后续所有代码改动与实机测试均在 Windows `THQD`（`H:\GameScripts\leiting-assistant`）进行，Mac（`/Users/torchz/myprojects/leiting-assistant`）仅通过 `git pull` 同步源码。
 
+### 2026-11-28 实时接管和日常补齐
+
+- MCP 共 18 个工具。使用 `get_screen` 的独立 ADB 截图与 OCR 观察任务和 YOLO，返回 `frame_id`、`captured_at`、`in_combat_hud`、`image_size` 与 `click_coord_space=[720,1280]`。Windows `dsh` 的 `web`、`headless` 均已实测收到图片，关闭 OCR 后模型仍能读出画面内容。
+- `take_control(job_id)` 先写停止标记并请求 Maa 停止，必要时终止 AgentServer 子进程。确认触点已释放后返回新截图。超限实机验证 `afd5dc4` 已点中「继续战斗」按钮并进入战斗，卡住时约 10.6 秒完成兜底接管，继续委托 YOLO 后约 0.8 秒完成协作接管。
+- 天龙座右侧「超限挑战」已实机点入。会话确认已有 MAX 试用处于「已激活」，点「挑战」后处理「继续战斗」，交给 YOLO 结算和返回关卡页。本局落败，钻石维持 26057。
+- 日常按模块调度。后续 `start_task` 和 `start_yolo_combat` 传首个任务的 `run_id`，按 `job_id` 读战报。单步操作可传 `expect_text` 并取回新帧和变化摘要。运行账本用 SQLite 在 MCP 与 AgentServer 间共用，先预留预算再触控，保留待核实扣钻。
+- 无可用 VIP 免费选项时，首档复活 20 钻，第二档 40 钻，第三档放弃。OCR 分别实测读出左侧 20 钻按钮和居中 40 钻按钮。同一超限实战两次扣钻共 60 钻，钻石从 25785 降至 25725，第二次点击返回 HUD。第三档拦截由回归测试覆盖。
+- 免费夺宝完成后进入「兑换」，在免费区域确认领取标记并校验星辉恰好增加 1。实机兑换说明已确认每日 1 个免费星辉。当天自动流程进入兑换页，余额 32 且未显示领取标记。待出现标记后核验实际到账。
+- 流水线新增 `challenge_endless_group` 和 `challenge_endless_championship`。限时小组赛为 50 人无尽得分榜，已实机确认结算与领奖。领取用户授权的一份结算奖励追加 120 钻。当天活动结束，待下次开放核验报名后的出击入口与好友得分是否计入。争霸赛免费报名，可选择机友并随机匹配后实打无尽，每次模块处理一场。实机已核验胜负得分、星球发奖与淘汰领奖。失败页花体标题偶发识别为「挑站铁败」，同页比分右侧的「败」可与赛事名联合确认。
+- 战斗识别同时核对血条区域和左上蓝色战斗标识，避免得分页的黄色体力条阻挡无尽结算。MCP 的 YOLO 可以从已确认的复活或得分画面继续接手。
+- 截图保存在 Windows 项目的 `runtime/phase2_evidence/`。星辉与小组赛战报为 `runtime/report_job_175726_857176.html`，争霸赛胜负结算战报分别为 `runtime/report_job_180651_4b3e72.html` 和 `runtime/report_job_181948_91e0f0.html`。Windows 项目检查通过，第一阶段 pytest 47 通过、2 跳过，第二阶段 55 通过、2 跳过。两项跳过需要本地实机活动关卡和无尽战前准备的旧截图。
+
+### 2026-12-04 定时日常与补跑故障根因修复（已实机验证）
+
+- **启动热更新与全局路由**：`01_startup.json` 新增 `Popup_UpdateRestart`（匹配 `重启游戏`，点击 `[297,718,126,38]` 后通过 `Startup_RelaunchAfterUpdate` 重拉起 APP），`Startup_EnterGame` `max_hit` 提至 `8`；`00_common_router.json` 新增 `Popup_AutoWheelStop` 处理 `是否停止自动转盘? -> 停止`。
+- **寻宝自动转盘与账本实扣核销**：`SharedSpendLedger.reconcile` / `RuntimeSession.reconcile_spend` 支持按实扣钻石核销 `pending` 预留（为 0 时撤销），避免中途弹窗或接管锁死全天扣钻；`daily_wheel` 识别 `是否停止自动转盘?`（转盘中点 `继续`、退出点 `停止`）、`恭喜获得`（点 `领取`）和 `背包已满`（关 `×` `(654,181)`），退出时自动按顶栏钻石差额/实转次数核销。实机已验证剩余 5 次自动转盘清零并实扣 150 钻精确核销（`pending=0`）。
+- **BOSS 四站目标奖励（极难 3 格 / 噩梦 4 格）与扫荡**：
+  - `boss_daily.py` 修复空站点第二格触发 `已选择` 滚偏退出，支持噩梦 4 格与金币周常扫荡（`消耗金币 10000`、`本周剩余`），极难切噩梦改用右箭头 `(685,560)`、噩梦切极难用左箭头 `(35,560)`；
+  - 实测轮播勾选复选框在滑动后存在 ~20px 回弹偏移（真实中心勾选色为亮黄 `BGR=[0.7,251.4,254.6]`），改为慢速无惯性短距左滑 `(520,685)->(250,685, 850ms)` 并在点击后重读卡名中心 `check_x`；
+  - 新增稳态 `_return_to_boss_hub`（且避开 `Panel.find` 要求 `len(hits)==1` 的多命中坑），杜绝退回总览过渡帧早退导致偶数站被跳过。实机验证 `configure_boss_rewards` 四站全绿 `completed`、`sweep_events_and_boss` 扫完当日剩余次数至 `0`。
+- **战队征讨 / 无尽预设 / 超限 / 巡航 / 活跃度 / 惊雷入阵**：
+  - `combat_pilot.py` 与 `team_daily.py` 补齐首战 `挑战完成 / 确定结算`，并同时兼容新版居中 `快速扫荡`（`扫荡×5` `(359,823)`、下方 `×1668`、右上 `X (654,319)`）与旧版弹窗；
+  - `endless_director.py` 在 `导入仓库装备` 后自动确认 `覆盖当前预设 -> 确认`；
+  - `05_challenges.json` 放宽 `Overlimit_HubReady` 识别范围与 `限模式` 容错，`overlimit_director.py` 在日常 `daily_stamina_*` 免钻模式下自动走弹窗中间免费 `挑战` `(359,796)`，`mcp_server.py` 原子护栏对超限弹窗免费 `挑战` 与关闭 `X` 精准放行同时死锁底部 `200` 试用栏；
+  - `cruise_equation_reco.py` 修复青绿色方程卡色彩判定并剔除空白卡槽，`combat_pilot.py` / `cruise_director.py` 在点击 `继续` 出现 `选择增益方程` 时升级为 `victory`；
+  - `daily_panel.py` 活跃度匹配 PP-OCRv5 漏字 `'一?键领取'`，`rotating_events.py` 改为双帧核验 `免费` 档、兼容 `vortex_count` 的 `+`/`×` 与单抽左键 `确定` `(177,1077)`（排除右侧 `再抽1次`）。
+- **验证状态**：Mac `check_project.py` 全过 + `pytest` 87 passed；Windows `THQD` `check_project.py` 全过 + `pytest` 85 passed / 2 skipped + `pack_for_mfa.py` 已同步至 `mfa\`。
+
 ## 关键业务约束（从用户需求继承）
 
-- **无尽模式严禁打 PVP / 世界竞赛**：只打**好友竞赛（好友模式）**。
+- **无尽赛事范围**：好友竞赛、无尽限时小组赛和无尽争霸赛已获用户授权。跳过世界竞赛和其他 PVP 入口。
 - 账号为 VIP 免广告场景默认可用，但通过全局选项 `vip_no_ads` 控制，非 VIP 亦可切换。
-- 扣钻操作必须受全局钻石预算（`global_diamond_budget`，默认 `5000`）+ 单步双帧价格核对保护（用户已授权买满体力与超限 200 钻 MAX 试用）。
+- 扣钻操作须通过同一 `run_id` 的预算和双帧价格核对。授权范围为买满体力、超限 200 钻 MAX 试用，以及单局最多两次付费复活。
 - 仓库残骸出售默认关闭，避免误售高阶材料；经验合成默认开启。
 - 登录过期遇到二维码页面时，截屏保存并触发 Webhook 通知提醒手机扫码，不死循环重试。
 - **MaaFramework AgentServer 关键经验**：单个 `CustomAction.run()` 内只获取一次 `context.tasker.controller` 并向下透传，避免重复访问触发 C++ 句柄失效（`0xFFFFFFFFFFFFFFFF`）。

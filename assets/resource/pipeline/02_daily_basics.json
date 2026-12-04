@@ -497,9 +497,10 @@
         "custom_action_param": {
             "event": "task_started",
             "task_name": "daily_treasure_hunt",
-            "label": "免费夺宝（宝箱与转盘）"
+            "label": "免费夺宝（宝箱、转盘与每日星辉）"
         },
         "next": [
+            "Treasure_ResumeWheel",
             "[JumpBack]Session_InitConfig",
             "[JumpBack]Popup_LoginQrRequired",
             "[JumpBack]Popup_NetworkReconnect",
@@ -530,7 +531,9 @@
             "[JumpBack]Popup_TreasureChestTap",
             "[JumpBack]Popup_RewardClaim",
             "Treasure_SwitchBoxTab",
+            "Treasure_BoxCooldown",
             "Treasure_SwitchWheelTab",
+            "Treasure_SwitchRedeemTab",
             "Treasure_Finish"
         ],
         "attach": {
@@ -555,6 +558,7 @@
             "[JumpBack]Popup_ConfirmGeneric",
             "[JumpBack]Popup_CloseX",
             "[JumpBack]Treasure_ClaimFreeAdBox",
+            "Treasure_BoxCooldown",
             "Treasure_SwitchWheelTab"
         ]
     },
@@ -568,7 +572,11 @@
             95
         ],
         "threshold": 0.78,
-        "action": "Click",
+        "action": "Custom",
+        "custom_action": "LtVerifyFreeDraw",
+        "custom_action_param": {
+            "kind": "免费宝箱"
+        },
         "post_delay": 2400,
         "post_wait_freezes": 500,
         "max_hit": 2
@@ -589,57 +597,68 @@
             "Treasure_WheelReady"
         ]
     },
-    "Treasure_WheelReady": {
+    "Treasure_ResumeWheel": {
         "recognition": "OCR",
-        "expected": "转盘|今日剩余次数",
+        "expected": "将开始自动转盘|今日次数已用完",
         "roi": [
-            160,
-            145,
-            400,
-            760
+            30,
+            502,
+            670,
+            168
         ],
-        "action": "DoNothing",
-        "post_wait_freezes": 400,
+        "action": "Custom",
+        "custom_action": "LtDailyWheel",
         "next": [
-            "[JumpBack]Popup_RewardClaim",
-            "[JumpBack]Popup_ConfirmGeneric",
-            "[JumpBack]Treasure_DisableAutoWheel",
-            "[JumpBack]Treasure_ClaimFreeWheel",
+            "Treasure_SwitchRedeemTab",
             "Treasure_Finish"
         ]
     },
-    "Treasure_DisableAutoWheel": {
-        "recognition": "TemplateMatch",
-        "template": "wheel_auto_on.png",
-        "roi": [
-            200,
-            1030,
-            190,
-            100
-        ],
-        "threshold": 0.78,
-        "action": "Click",
-        "target": [
-            320,
-            1080
-        ],
-        "post_delay": 700,
-        "post_wait_freezes": 300,
-        "max_hit": 2
-    },
-    "Treasure_ClaimFreeWheel": {
+    "Treasure_WheelReady": {
         "recognition": "OCR",
-        "expected": "每日首次免费|^免费$",
+        "expected": "今日剩余次数",
         "roi": [
-            220,
-            520,
-            280,
-            220
+            180,
+            767,
+            360,
+            102
+        ],
+        "action": "Custom",
+        "custom_action": "LtDailyWheel",
+        "next": [
+            "Treasure_SwitchRedeemTab",
+            "Treasure_Finish"
+        ]
+    },
+    "Treasure_SwitchRedeemTab": {
+        "recognition": "OCR",
+        "expected": "[兑兌]\\s*换",
+        "roi": [
+            275,
+            1160,
+            142,
+            110
         ],
         "action": "Click",
-        "post_delay": 4500,
-        "post_wait_freezes": 600,
-        "max_hit": 2
+        "post_delay": 850,
+        "post_wait_freezes": 350,
+        "next": [
+            "Treasure_RedeemReady"
+        ]
+    },
+    "Treasure_RedeemReady": {
+        "recognition": "OCR",
+        "expected": "[兑兌]\\s*换",
+        "roi": [
+            275,
+            165,
+            170,
+            61
+        ],
+        "action": "Custom",
+        "custom_action": "LtTreasureStarAction",
+        "next": [
+            "Treasure_Finish"
+        ]
     },
     "Treasure_Finish": {
         "recognition": "DirectHit",
@@ -648,7 +667,7 @@
         "custom_action_param": {
             "event": "task_completed",
             "task_name": "daily_treasure_hunt",
-            "label": "免费夺宝（宝箱与转盘）"
+            "label": "免费夺宝（宝箱、转盘与每日星辉）"
         },
         "next": [
             "Router_EnsureHome"
@@ -767,64 +786,18 @@
     },
     "Activity_PageReady": {
         "recognition": "OCR",
-        "expected": "活跃战令|活跃任务",
+        "expected": "活跃战令|新手战令|活跃任务",
         "roi": [
             15,
             140,
             680,
             1130
         ],
-        "action": "DoNothing",
-        "post_wait_freezes": 400,
+        "action": "Custom",
+        "custom_action": "LtClaimActivity",
         "next": [
-            "[JumpBack]Popup_RewardClaim",
-            "[JumpBack]Activity_ClaimPass",
-            "[JumpBack]Activity_SwitchDailyTab",
-            "[JumpBack]Activity_ClaimAllOrSingle",
             "HomeReward_BackHome"
         ]
-    },
-    "Activity_ClaimPass": {
-        "recognition": "OCR",
-        "expected": "一键领取",
-        "roi": [
-            230,
-            880,
-            260,
-            130
-        ],
-        "action": "Click",
-        "post_delay": 1000,
-        "post_wait_freezes": 400,
-        "max_hit": 2
-    },
-    "Activity_SwitchDailyTab": {
-        "recognition": "OCR",
-        "expected": "活跃任务",
-        "roi": [
-            10,
-            1160,
-            150,
-            115
-        ],
-        "action": "Click",
-        "post_delay": 1000,
-        "post_wait_freezes": 400,
-        "max_hit": 1
-    },
-    "Activity_ClaimAllOrSingle": {
-        "recognition": "OCR",
-        "expected": "一键领取|^领\\s*取$",
-        "roi": [
-            40,
-            210,
-            660,
-            920
-        ],
-        "action": "Click",
-        "post_delay": 900,
-        "post_wait_freezes": 400,
-        "max_hit": 12
     },
     "HomeReward_BackHome": {
         "recognition": "DirectHit",
@@ -920,5 +893,64 @@
         "post_delay": 900,
         "post_wait_freezes": 350,
         "max_hit": 16
+    },
+    "Task_RotatingEvents": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "daily_rotating_events",
+            "label": "限时活动免费次数与奖励"
+        },
+        "next": [
+            "Rotating_Home",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Rotating_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "daily_rotating_events",
+            "label": "限时活动免费次数与奖励"
+        }
+    },
+    "Rotating_Home": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            380,
+            1060,
+            330,
+            185
+        ],
+        "action": "Custom",
+        "custom_action": "LtRotatingEvents",
+        "next": [
+            "Rotating_Finish"
+        ]
+    },
+    "Treasure_BoxCooldown": {
+        "recognition": "OCR",
+        "expected": "距离下次免费",
+        "roi": [
+            7,
+            1011,
+            350,
+            84
+        ],
+        "action": "Custom",
+        "custom_action": "LtVerifyFreeDraw",
+        "custom_action_param": {
+            "kind": "宝箱冷却"
+        },
+        "next": [
+            "Treasure_SwitchWheelTab"
+        ]
     }
 }

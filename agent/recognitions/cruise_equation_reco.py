@@ -92,8 +92,8 @@ def estimate_card_quality_bgr(card_bgr: np.ndarray) -> str:
 
     gold_mask = sat & (r > 170) & (g > 110) & (b < 110) & ((r - b) > 70)
     purple_mask = sat & (r > 115) & (b > 135) & (g < 120)
-    blue_mask = sat & (b > 140) & (r < 115) & ((b - r) > 45)
-    green_mask = sat & (g > 130) & (r < 120) & (b < 130) & ((g - r) > 35)
+    blue_mask = sat & (b > 140) & (r < 115) & ((b - r) > 45) & (b > g + 15)
+    green_mask = sat & (g > 130) & (r < 120) & ((g - r) > 35) & (g + 25 >= b)
 
     counts = {
         "gold": int(np.count_nonzero(gold_mask)),
@@ -117,6 +117,10 @@ def choose_equation_card(
     if not candidates:
         raise ValueError("候选方程卡列表不能为空")
 
+    # 过滤空白卡槽（单卡或双卡界面时避免 fallback_index 点中空白区域）
+    non_empty = [c for c in candidates if c.text.strip() or c.quality != "unknown"]
+    active_candidates = non_empty if non_empty else list(candidates)
+
     keywords = tuple(custom_keywords) if custom_keywords else BUILD_PRESET_KEYWORDS.get(
         build_preset, BUILD_PRESET_KEYWORDS["hit_tank"]
     )
@@ -125,7 +129,7 @@ def choose_equation_card(
         best_rank: int | None = None
         best_card: EquationCardCandidate | None = None
         best_kw = ""
-        for card in candidates:
+        for card in active_candidates:
             for rank, kw in enumerate(keywords):
                 if kw in card.text:
                     if best_rank is None or rank < best_rank:
@@ -144,7 +148,7 @@ def choose_equation_card(
 
     # 品质比较回退（金 > 紫 > 蓝 > 绿）
     ranked_by_quality = sorted(
-        candidates,
+        active_candidates,
         key=lambda c: (QUALITY_RANK.get(c.quality, 0), -abs(c.index - fallback_index)),
         reverse=True,
     )
@@ -158,8 +162,8 @@ def choose_equation_card(
             reason=f"按卡牌品质选择：{top.quality}",
         )
 
-    safe_idx = min(max(0, fallback_index), len(candidates) - 1)
-    chosen = candidates[safe_idx]
+    safe_idx = min(max(0, fallback_index), len(active_candidates) - 1)
+    chosen = active_candidates[safe_idx]
     return EquationChoice(
         index=chosen.index,
         roi=chosen.roi,

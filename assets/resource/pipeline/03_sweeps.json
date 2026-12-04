@@ -360,5 +360,240 @@
         "next": [
             "Router_EnsureHome"
         ]
+    },
+    "Task_AdvanceMaterials": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "sweep_advance_materials",
+            "label": "三星至五星进阶材料补库"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Advance_Enter",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "Advance_Enter": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "next": [
+            "[JumpBack]Popup_BackpackFull",
+            "[JumpBack]Popup_RewardClaim",
+            "Advance_Open"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "Advance_Open": {
+        "recognition": "OCR",
+        "expected": "快速扫荡",
+        "roi": [
+            0,
+            1030,
+            190,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "Advance_Panel"
+        ]
+    },
+    "Advance_Panel": {
+        "recognition": "OCR",
+        "expected": "快速扫荡",
+        "roi": [
+            200,
+            80,
+            320,
+            85
+        ],
+        "action": "Custom",
+        "post_wait_freezes": 350,
+        "next": [
+            "Advance_Finish"
+        ],
+        "custom_action": "LtAdvanceMaterials"
+    },
+    "Advance_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "sweep_advance_materials",
+            "label": "三星至五星进阶材料补库"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_BossQuote": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "sweep_boss_quote",
+            "label": "核验当前BOSS扫荡报价"
+        },
+        "next": [
+            "BossQuote_Run"
+        ]
+    },
+    "BossQuote_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "sweep_boss_quote",
+            "label": "核验当前BOSS扫荡报价"
+        }
+    },
+    "BossQuote_Run": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSweepPlannerAction",
+        "custom_action_param": {
+            "mode": "boss_quote"
+        },
+        "next": [
+            "BossQuote_Finish"
+        ]
+    },
+    "Task_BossTargets": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "configure_boss_rewards",
+            "label": "BOSS三格目标奖励及主队UP"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]BossTargets_Reconnect",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "BossTargets_Enter",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "BossTargets_Reconnect": {
+        "recognition": "OCR",
+        "expected": "无法与服务器取得联系",
+        "roi": [65, 515, 590, 134],
+        "action": "Click",
+        "target": [316, 717, 85, 38],
+        "post_delay": 1500,
+        "max_hit": 3,
+        "attach": {"calibration_status": "verified_live_20261204"}
+    },
+    "BossTargets_Enter": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1100,
+        "next": [
+            "[JumpBack]BossTargets_Reconnect",
+            "BossTargets_Open",
+            "BossTargets_Enter"
+        ]
+    },
+    "BossTargets_Open": {
+        "recognition": "OCR",
+        "expected": "BOSS模式|BOSS",
+        "roi": [
+            155,
+            1140,
+            210,
+            110
+        ],
+        "action": "Click",
+        "post_delay": 1000,
+        "post_wait_freezes": 400,
+        "next": [
+            "[JumpBack]BossTargets_Reconnect",
+            "BossTargets_Ready",
+            "BossTargets_Open"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261125"
+        }
+    },
+    "BossTargets_Ready": {
+        "recognition": "OCR",
+        "expected": "天龙座|白鸟座|天[马乌]座|仙女座|超限模式",
+        "roi": [
+            20,
+            260,
+            680,
+            980
+        ],
+        "action": "DoNothing",
+        "post_wait_freezes": 350,
+        "next": [
+            "BossTargets_Run"
+        ]
+    },
+    "BossTargets_Run": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSweepPlannerAction",
+        "custom_action_param": {
+            "mode": "boss_targets"
+        },
+        "next": [
+            "BossTargets_Finish"
+        ]
+    },
+    "BossTargets_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "label": "BOSS三格目标奖励及主队UP",
+            "task_name": "configure_boss_rewards"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
     }
 }

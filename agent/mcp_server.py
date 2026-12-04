@@ -1,46 +1,61 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from PIL import Image as PilImage
 
 from agent.core.audit_logger import parse_stamina_text
-from agent.core.ocr_utils import extract_integers
+from agent.core.growth_plan import EquippedGear, ExchangeItem, plan_growth
+from agent.core.combat_hud import battle_badge_visible_bgr, has_defeat_message
+from agent.core.ocr_utils import extract_integers, parse_remaining_count
+from agent.core.revive import ReviveScreen, handle_revive, revive_chances
 from agent.core.runtime_state import RuntimeSession
 from agent.core.safety_guard import AssetSafetyGuard, OfferFrame
+from agent.core.stop import STOP_FLAG_FILE
+from agent.mcp_observer import CLICK_COORD_SPACE, ScreenFrame, ScreenObserver, ocr_boxes
 
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TELEMETRY_FILE = PROJECT_ROOT / "runtime" / "combat_telemetry.json"
-STOP_FLAG_FILE = PROJECT_ROOT / "runtime" / "combat_stop.flag"
+HANDOFF_TIMEOUT_SECONDS = 2.5
 
 # 对外暴露的语义任务名 -> MaaFramework Pipeline 入口节点映射
 TASK_ENTRY_MAP: dict[str, tuple[str, str]] = {
     "startup_and_home": ("Task_StartupAndHome", "启动游戏并到达首页"),
     "daily_shop_explore": ("Task_ShopAndInterstellar", "商城免费 & 星际探索"),
     "daily_stamina_friends": ("Task_StaminaAndFriends", "体力获取 & 好友收赠"),
-    "daily_treasure_hunt": ("Task_TreasureHunt", "免费夺宝（宝箱与转盘）"),
+    "daily_treasure_hunt": ("Task_TreasureHunt", "免费夺宝（宝箱、转盘与每日星辉）"),
+    "daily_equipment_growth": ("Task_EquipmentGrowth", "盘点主队、设置合成UP及各空间站目标"),
     "warehouse_maintain": ("Task_WarehouseMaintain", "仓库维护（装备合成与经验合成）"),
     "sweep_hero_and_levels": ("Task_HeroAndLevelSweep", "英雄材料 & 主线扫荡"),
+    "daily_rotating_events": ("Task_RotatingEvents", "限时活动的每日免费次数与奖励"),
+    "sweep_advance_materials": ("Task_AdvanceMaterials", "三星至五星进阶材料补库"),
+    "configure_boss_rewards": ("Task_BossTargets", "设置各站三格奖励与主队装备UP"),
+    "sweep_boss_quote": ("Task_BossQuote", "按今日预算核价并结算当前BOSS扫荡框"),
     "sweep_events_and_boss": ("Task_EventsAndBoss", "三大活动关卡 & BOSS 高两档扫荡"),
     "team_daily": ("Task_TeamDaily", "战队日常（捐献与征讨）"),
     "challenge_overlimit": ("Task_OverlimitMode", "超限模式（四星座目标补满）"),
     "challenge_endless": ("Task_EndlessMode", "无尽好友模式（超频换装+买齐6道具+6次闪击）"),
+    "challenge_endless_group": ("Task_EndlessGroup", "无尽限时小组赛"),
+    "challenge_endless_championship": ("Task_EndlessChampionship", "无尽争霸赛"),
     "challenge_cruise": ("Task_DeepSpaceCruise", "星域巡航 & 深空巡航"),
     "daily_mail_and_rewards": ("Task_MailAndDailyRewards", "邮箱、活跃度与日常领奖"),
     "session_report": ("Task_SessionReport", "生成图文审计战报"),
@@ -49,6 +64,10 @@ TASK_ENTRY_MAP: dict[str, tuple[str, str]] = {
 
 # 原子点击/识字点击时的扣钻风险关键词（服务端硬防线，不完全信任上层 LLM）
 DIAMOND_RISK_KEYWORDS = ("钻石", "充值", "购买", "消费", "花费", "立即支付", "首充", "特惠礼包")
+MCP_PURCHASES = {
+    "stamina": ((50, 100, 150, 200), ("体力购买",), [180, 270, 360, 90], [90, 735, 230, 85], (203, 776)),
+    "overlimit_max": ((200,), ("超限挑战", "试用"), [30, 380, 660, 620], [500, 915, 175, 75], (585, 952)),
+}
 
 
 def check_atomic_diamond_guard(
@@ -59,15 +78,19 @@ def check_atomic_diamond_guard(
 ) -> tuple[bool, str]:
     """核验原子操作（tap / click_text / dismiss_popups）是否处于扣钻付费弹窗风险中。"""
     if allow_diamond_spend:
-        return True, "ok"
+        return False, "请用 guarded_spend 执行双帧核对的扣钻操作"
     merged = "".join(ocr_texts) + (target_text or "")
     # 排除无害的日常页面标题（如「商城」「每日免费」），仅在出现价格/扣钻/充值/确认消费语境下拦截
     strong_risk = any(k in merged for k in ("充值", "立即支付", "花费钻石", "消耗钻石", "是否消耗", "确认购买"))
-    if strong_risk or ("钻石" in merged and any(k in merged for k in ("购买", "确认", "确定", "花费"))):
+    icon_offer = "体力购买" in merged or "复活机会" in merged or (
+        ("复活" in merged or "试用[MAX]" in merged.replace(" ", "").upper())
+        and any(re.fullmatch(r"\s*\d{2,3}\s*", text) for text in ocr_texts)
+    )
+    if not ocr_texts or strong_risk or icon_offer or ("钻石" in merged and any(k in merged for k in ("购买", "确认", "确定", "花费"))):
         return (
             False,
             "服务端安全护栏拦截：当前界面检测到扣钻/付费风险语境，"
-            "原子点击默认禁止花钻。若确认属于授权操作，请改用结构化任务或显式传 allow_diamond_spend=True。",
+            "请使用 guarded_spend 或已配置护栏的模块任务。",
         )
     return True, "ok"
 
@@ -88,6 +111,7 @@ class McpJobRecord:
     report_path: str = ""
     html_report_path: str = ""
     report_summary: dict[str, Any] | None = None
+    run_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -117,6 +141,14 @@ class LeitingMcpRuntime:
 
         self._io_lock = threading.RLock()
         self._job_lock = threading.RLock()
+        self._control_lock = threading.RLock()
+        self._takeover_pending = False
+        self._stop_thread: threading.Thread | None = None
+        self._stop_posted = threading.Event()
+        self._retired_engines: list[tuple[threading.Thread, Any, Any, Any, Any]] = []
+        self._observer = ScreenObserver(self.project_root, self.adb_path, self.adb_address)
+        self._stop_flag = self.project_root / "runtime" / STOP_FLAG_FILE.name
+        self._stop_error = ""
         self._controller: Any = None
         self._screencap_backend: str = "unconnected"
         self._resource: Any = None
@@ -132,7 +164,6 @@ class LeitingMcpRuntime:
         self._yolo_detector_path: str = ""
         self._yolo_lock = threading.Lock()
         self._mcp_session = RuntimeSession()
-        self._mcp_session.update_config(vip_no_ads=True, diamond_budget=5000)
 
         # 常驻「进战自动接管」守护模式状态
         self._watcher_lock = threading.RLock()
@@ -199,11 +230,25 @@ class LeitingMcpRuntime:
         sock_id = client.identifier
         py_exec = sys.executable
         agent_main = self.project_root / "agent" / "main.py"
-        proc = subprocess.Popen(
+        run = self._mcp_session
+        env = dict(os.environ)
+        if run.ledger:
+            env.update(
+                LEITING_RUN_ID=run.run_id,
+                LEITING_RUN_LEDGER=str(run.ledger.path),
+                LEITING_RUN_DIAMOND_BUDGET=str(run.config.diamond_budget),
+                LEITING_STOP_FLAG=str(self._stop_flag),
+            )
+        if self._active_job and self._active_job.status == "running":
+            checkpoint = self.project_root / "runtime" / f"report_{self._active_job.job_id}.partial.json"
+            env["LEITING_JOB_CHECKPOINT"] = str(checkpoint)
+            env["LEITING_JOB_ID"] = self._active_job.job_id
+        proc = self._agent_proc = subprocess.Popen(
             [py_exec, str(agent_main), sock_id],
             cwd=str(self.project_root),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         if not client.connect():
             proc.terminate()
@@ -220,13 +265,9 @@ class LeitingMcpRuntime:
             self._agent_client = None
         if self._agent_proc is not None:
             try:
-                self._agent_proc.terminate()
-                self._agent_proc.wait(timeout=4)
-            except Exception:
-                try:
-                    self._agent_proc.kill()
-                except Exception:
-                    pass
+                self._kill_agent_worker()
+            except (OSError, subprocess.SubprocessError):
+                logger.exception("关闭 AgentServer 子进程失败")
             self._agent_proc = None
 
     def shutdown(self) -> None:
@@ -241,6 +282,7 @@ class LeitingMcpRuntime:
             return self._active_job is not None and self._active_job.status in ("queued", "running")
 
     def _require_idle_for_atomic(self) -> None:
+        self._require_handoff_complete()
         if self.is_busy():
             active = self._active_job
             assert active is not None
@@ -252,6 +294,23 @@ class LeitingMcpRuntime:
             raise RuntimeError(
                 "进战自动接管守护模式正在执行实时战斗，请等待本局结束或调用 cancel_job / set_auto_combat_watcher(enabled=False)。"
             )
+
+    def _require_handoff_complete(self) -> None:
+        if self._takeover_pending:
+            raise RuntimeError("控制权交接未完成，请重试 take_control")
+
+    @contextmanager
+    def _idle_input(self) -> Iterator[None]:
+        with self._control_lock:
+            self._require_idle_for_atomic()
+            if not self._io_lock.acquire(timeout=1.0):
+                raise RuntimeError("游戏控制器正忙，请先查看画面或请求接管")
+            try:
+                self._require_idle_for_atomic()
+                self._ensure_connected(need_agent=False)
+                yield
+            finally:
+                self._io_lock.release()
 
     def _run_ocr_boxes(self, roi: list[int] | None = None, expected: str | None = None) -> list[dict[str, Any]]:
         if self._tasker is None:
@@ -265,33 +324,7 @@ class LeitingMcpRuntime:
         if not detail or not detail.nodes:
             return []
         rec = detail.nodes[0].recognition
-        if not rec:
-            return []
-        # 指定 expected 时必须只取 filtered_results（避免 all_results 把同 ROI 内无关文本混进来）
-        raw_results = (
-            getattr(rec, "filtered_results", None)
-            if expected
-            else getattr(rec, "all_results", None)
-        )
-        if not raw_results:
-            return []
-        items: list[dict[str, Any]] = []
-        for r in raw_results:
-            txt = str(getattr(r, "text", "") or "").strip()
-            box = list(getattr(r, "box", []) or [])
-            score = round(float(getattr(r, "score", 0.0) or 0.0), 3)
-            if not txt or len(box) != 4:
-                continue
-            items.append(
-                {
-                    "text": txt,
-                    "box": [int(v) for v in box],
-                    "center": [int(box[0] + box[2] // 2), int(box[1] + box[3] // 2)],
-                    "score": score,
-                }
-            )
-        items.sort(key=lambda it: (it["box"][1], it["box"][0]))
-        return items
+        return ocr_boxes(rec, filtered=bool(expected))
 
     def _parse_top_resources(self, ocr_items: list[dict[str, Any]]) -> dict[str, int | None]:
         stamina_boxes: list[tuple[int, str]] = []
@@ -335,120 +368,190 @@ class LeitingMcpRuntime:
         jpeg_quality: int = 75,
         max_height: int = 960,
     ) -> tuple[dict[str, Any], bytes]:
-        """截屏并返回结构化 OCR/顶部资源栏 + 压缩 JPEG 字节流（供 MCP Image 返回给 AI 看图）。"""
-        self._ensure_connected(need_agent=False)
-        with self._io_lock:
-            self._controller.post_screencap().wait()
-            bgr = self._controller.cached_image
-            h, w = bgr.shape[:2]
-            ocr_items = self._run_ocr_boxes() if with_ocr else []
-            resources = self._parse_top_resources(ocr_items) if with_ocr else {}
+        frame = self._observer.capture()
+        items = self._observer.recognize(frame) if with_ocr else []
+        return self._encode_screen(frame, items, save_path, jpeg_quality, max_height)
 
-            rgb = bgr[:, :, ::-1]
-            pil_img = PilImage.fromarray(rgb)
-            if save_path:
-                out_p = Path(save_path)
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                pil_img.save(str(out_p))
-
-            if pil_img.height > max_height:
-                scale = max_height / float(pil_img.height)
-                pil_img = pil_img.resize(
-                    (int(round(pil_img.width * scale)), max_height),
-                    PilImage.Resampling.BILINEAR,
-                )
-            buf = io.BytesIO()
-            pil_img.save(buf, format="JPEG", quality=jpeg_quality)
-            jpeg_bytes = buf.getvalue()
-
-        payload = {
-            "resolution": [int(w), int(h)],
-            "screencap_backend": self._screencap_backend,
-            "resources": resources,
-            "busy": self.is_busy(),
-            "active_job_id": self._active_job.job_id if self._active_job else None,
+    def _encode_screen(
+        self,
+        frame: ScreenFrame,
+        items: list[dict[str, Any]],
+        save_path: str | None = None,
+        jpeg_quality: int = 75,
+        max_height: int = 960,
+    ) -> tuple[dict[str, Any], bytes]:
+        image = PilImage.fromarray(frame.bgr[:, :, ::-1])
+        if save_path:
+            path = Path(save_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            image.save(path)
+        if image.height > max_height:
+            scale = max_height / image.height
+            image = image.resize((round(image.width * scale), max_height), PilImage.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=jpeg_quality)
+        busy = self.is_busy()
+        return {
+            "frame_id": frame.frame_id,
+            "captured_at": frame.captured_at,
+            "resolution": list(CLICK_COORD_SPACE),
+            "click_coord_space": list(CLICK_COORD_SPACE),
+            "image_size": list(image.size),
+            "in_combat_hud": self._in_combat_hud(frame.bgr, items),
+            "screencap_backend": self._observer.backend,
+            "resources": self._parse_top_resources(items),
+            "busy": busy,
+            "active_job_id": self._active_job.job_id if busy and self._active_job else None,
             "watcher_enabled": self._watcher_enabled,
             "watcher_in_battle": self._watcher_in_battle,
-            "ocr_count": len(ocr_items),
-            "ocr": ocr_items[:120],
+            "ocr_count": len(items),
+            "ocr": items[:120],
             "saved_to": save_path or "",
+        }, buf.getvalue()
+
+    def _with_action_screen(
+        self,
+        result: dict[str, Any],
+        before: ScreenFrame,
+        before_items: list[dict[str, Any]],
+        return_screen: bool,
+    ) -> dict[str, Any]:
+        if not return_screen:
+            return result
+        import numpy as np
+
+        after = self._observer.capture()
+        items = self._observer.recognize(after)
+        screen, image = self._encode_screen(after, items)
+        before_text = {item["text"] for item in before_items if item["score"] >= 0.65}
+        after_text = {item["text"] for item in items if item["score"] >= 0.65}
+        pixel_delta = np.abs(after.bgr[::4, ::4].astype(np.int16) - before.bgr[::4, ::4]).mean()
+        return {
+            **result,
+            "change": {
+                "before_frame_id": before.frame_id,
+                "after_frame_id": after.frame_id,
+                "mean_pixel_delta": round(float(pixel_delta), 2),
+                "ocr_added": sorted(after_text - before_text)[:18],
+                "ocr_removed": sorted(before_text - after_text)[:18],
+                "entered_combat_hud": screen["in_combat_hud"] and not self._in_combat_hud(before.bgr, before_items),
+            },
+            "screen": screen,
+            "_image": image,
         }
-        return payload, jpeg_bytes
+
+    @staticmethod
+    def _valid_point(point: tuple[int, ...]) -> bool:
+        return 0 <= point[0] < CLICK_COORD_SPACE[0] and 0 <= point[1] < CLICK_COORD_SPACE[1]
+
+    def _perform_input(
+        self,
+        points: tuple[tuple[int, int], ...],
+        *,
+        wait_ms: int,
+        duration_ms: int = 0,
+        pattern: str | None = None,
+        roi: list[int] | None = None,
+        expect_text: str | None = None,
+        allow_diamond_spend: bool = False,
+        return_screen: bool = False,
+    ) -> dict[str, Any]:
+        with self._idle_input():
+            frame = self._observer.capture()
+            items = self._observer.recognize(frame)
+            texts = [item["text"] for item in items if item["score"] >= 0.65]
+            result: dict[str, Any] = {}
+            ok, reason = check_atomic_diamond_guard(
+                texts, allow_diamond_spend=allow_diamond_spend, target_text=pattern or ""
+            )
+            merged_texts = "".join(texts)
+            if not ok and not allow_diamond_spend and points == ((614, 558),):
+                ok = "复活机会" in merged_texts and any(
+                    item["text"] in ("X", "×") and 590 <= item["center"][0] <= 640
+                    and 535 <= item["center"][1] <= 580 for item in items
+                )
+            if (
+                not ok
+                and not allow_diamond_spend
+                and "超限挑战" in merged_texts
+                and "试用" in merged_texts
+                and not any(k in merged_texts for k in ("是否消耗", "确认购买", "花费钻石", "消耗钻石", "充值", "立即支付"))
+            ):
+                # 仅放行「超限挑战」弹窗上远离底部 200 钻试用栏 (y>=890) 的右上关闭 X 与中间免费「挑战」键
+                if len(points) == 1:
+                    px, py = points[0]
+                    if 625 <= px <= 680 and 375 <= py <= 430:
+                        ok = any(
+                            item["text"] in ("X", "×")
+                            and 620 <= item["center"][0] <= 685
+                            and 370 <= item["center"][1] <= 435
+                            for item in items
+                        )
+                    elif 310 <= px <= 410 and 765 <= py <= 825:
+                        ok = any(
+                            item["text"].replace(" ", "") == "挑战"
+                            and 300 <= item["center"][0] <= 420
+                            and 750 <= item["center"][1] <= 840
+                            for item in items
+                        )
+                elif pattern is not None and roi is not None and (roi[1] + roi[3]) <= 860:
+                    safe_hits = self._observer.recognize(frame, roi=roi, expected=pattern)
+                    if safe_hits and safe_hits[0]["text"].replace(" ", "") == "挑战" and 740 <= safe_hits[0]["center"][1] <= 845:
+                        ok = True
+            if not ok:
+                result = {"ok": False, "blocked": True, "reason": reason}
+            elif expect_text and not any(re.search(expect_text, text) for text in texts):
+                result = {"ok": False, "blocked": True, "reason": "当前画面未匹配 expect_text"}
+            elif pattern is not None:
+                hits = self._observer.recognize(frame, roi=roi, expected=pattern)
+                if hits and self._valid_point(tuple(hits[0]["center"])):
+                    hit = hits[0]
+                    clicked = self._controller.post_click(*hit["center"]).wait().succeeded
+                    result = {"ok": bool(clicked), "matched": True, "hit": hit}
+                else:
+                    result = {"ok": False, "matched": False, "pattern": pattern, "roi": roi}
+            elif not all(self._valid_point(point) for point in points):
+                result = {"ok": False, "blocked": True, "reason": "点击坐标超出 720×1280"}
+            elif len(points) == 2:
+                job = self._controller.post_swipe(*points[0], *points[1], duration_ms)
+                result = {"ok": bool(job.wait().succeeded), "swiped": [list(p) for p in points], "duration_ms": duration_ms}
+            else:
+                job = self._controller.post_click(*points[0])
+                result = {"ok": bool(job.wait().succeeded), "clicked": list(points[0])}
+
+            if result["ok"] and wait_ms > 0:
+                time.sleep(min(wait_ms, 5000) / 1000)
+            return self._with_action_screen(result, frame, items, return_screen)
 
     def tap(
-        self,
-        x: int,
-        y: int,
-        *,
-        wait_ms: int = 800,
-        allow_diamond_spend: bool = False,
+        self, x: int, y: int, *, wait_ms: int = 800,
+        allow_diamond_spend: bool = False, expect_text: str | None = None, return_screen: bool = False,
     ) -> dict[str, Any]:
-        self._require_idle_for_atomic()
-        self._ensure_connected(need_agent=False)
-        with self._io_lock:
-            ocr_items = self._run_ocr_boxes()
-            ok, reason = check_atomic_diamond_guard(
-                [it["text"] for it in ocr_items],
-                allow_diamond_spend=allow_diamond_spend,
-            )
-            if not ok:
-                return {"ok": False, "blocked": True, "reason": reason}
-            self._controller.post_click(int(x), int(y)).wait()
-            if wait_ms > 0:
-                time.sleep(wait_ms / 1000.0)
-        return {"ok": True, "clicked": [int(x), int(y)]}
+        return self._perform_input(
+            ((x, y),), wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend,
+            expect_text=expect_text, return_screen=return_screen,
+        )
 
     def swipe(
-        self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        *,
-        duration_ms: int = 400,
-        wait_ms: int = 800,
+        self, x1: int, y1: int, x2: int, y2: int, *, duration_ms: int = 400, wait_ms: int = 800,
+        expect_text: str | None = None, return_screen: bool = False,
     ) -> dict[str, Any]:
-        self._require_idle_for_atomic()
-        self._ensure_connected(need_agent=False)
-        with self._io_lock:
-            self._controller.post_swipe(int(x1), int(y1), int(x2), int(y2), int(duration_ms)).wait()
-            if wait_ms > 0:
-                time.sleep(wait_ms / 1000.0)
-        return {"ok": True, "swiped": [[int(x1), int(y1)], [int(x2), int(y2)]], "duration_ms": int(duration_ms)}
+        return self._perform_input(
+            ((x1, y1), (x2, y2)), duration_ms=duration_ms, wait_ms=wait_ms,
+            expect_text=expect_text, return_screen=return_screen,
+        )
 
     def click_text(
-        self,
-        pattern: str,
-        *,
-        roi: list[int] | None = None,
-        wait_ms: int = 1000,
-        allow_diamond_spend: bool = False,
+        self, pattern: str, *, roi: list[int] | None = None, wait_ms: int = 1000,
+        allow_diamond_spend: bool = False, expect_text: str | None = None, return_screen: bool = False,
     ) -> dict[str, Any]:
-        self._require_idle_for_atomic()
-        self._ensure_connected(need_agent=False)
-        with self._io_lock:
-            all_items = self._run_ocr_boxes()
-            ok, reason = check_atomic_diamond_guard(
-                [it["text"] for it in all_items],
-                allow_diamond_spend=allow_diamond_spend,
-                target_text=pattern,
-            )
-            if not ok:
-                return {"ok": False, "blocked": True, "reason": reason}
-            hits = self._run_ocr_boxes(roi=roi, expected=pattern)
-            if not hits:
-                return {"ok": False, "matched": False, "pattern": pattern, "roi": roi}
-            hit = hits[0]
-            cx, cy = hit["center"]
-            self._controller.post_click(cx, cy).wait()
-            if wait_ms > 0:
-                time.sleep(wait_ms / 1000.0)
-            return {"ok": True, "matched": True, "hit": hit}
+        return self._perform_input(
+            (), pattern=pattern, roi=roi, wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend,
+            expect_text=expect_text, return_screen=return_screen,
+        )
 
     def dismiss_popups(self, *, max_clicks: int = 4) -> dict[str, Any]:
         """受防误扣钻护栏保护，自动清理「我知道了 / 稍后参与 / 恭喜获得 / 继续战斗」等常见弹窗。"""
-        self._require_idle_for_atomic()
-        self._ensure_connected(need_agent=False)
         clicked: list[dict[str, Any]] = []
         stopped_by_guard = False
         guard_reason = ""
@@ -457,7 +560,7 @@ class LeitingMcpRuntime:
             r"领取奖励|全部领取|一键领取",
             r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$",
         )
-        with self._io_lock:
+        with self._idle_input():
             for _ in range(max(1, min(10, int(max_clicks)))):
                 items = self._run_ocr_boxes()
                 texts = [it["text"] for it in items]
@@ -511,20 +614,44 @@ class LeitingMcpRuntime:
         }
 
     def ensure_home(self) -> dict[str, Any]:
-        self._require_idle_for_atomic()
-        self._ensure_connected(need_agent=True)
-        with self._io_lock:
+        with self._idle_input():
+            self._ensure_connected(need_agent=True)
             job = self._tasker.post_task("Router_EnsureHome").wait()
             return {"ok": bool(job.succeeded), "entry": "Router_EnsureHome"}
+
+    def _open_run(self, run_id: str | None, diamond_budget: int | None, vip_no_ads: bool) -> RuntimeSession:
+        if diamond_budget is not None:
+            diamond_budget = max(0, int(diamond_budget))
+        if run_id is not None:
+            if not re.fullmatch(r"(?:run_\d{8}_\d{6}_[0-9a-f]{8}|daily_stamina_\d{8})", run_id):
+                raise ValueError("无效的 run_id")
+        else:
+            run_id = f"run_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:8]}"
+        path = self.project_root / "runtime" / "mcp_runs" / run_id / "ledger.sqlite3"
+        if diamond_budget is None and not path.is_file():
+            raise ValueError("找不到本轮钻石账本")
+        session = self._mcp_session
+        if session.run_id != run_id or not session.ledger:
+            session = RuntimeSession(run_id=run_id, ledger_path=path, diamond_budget=diamond_budget or 0)
+        if diamond_budget is not None and session.config.diamond_budget != diamond_budget:
+            raise ValueError("同一 run_id 的钻石预算已固定")
+        session.update_config(vip_no_ads=vip_no_ads)
+        self._mcp_session = session
+        return session
+
+    def _clear_stop(self) -> None:
+        self._stop_flag.unlink(missing_ok=True)
+        self._cancel_event.clear()
 
     def start_tasks(
         self,
         task_names: list[str],
         *,
-        diamond_budget: int = 5000,
+        diamond_budget: int | None = None,
         vip_no_ads: bool = True,
         pipeline_overrides: dict[str, Any] | None = None,
         append_report: bool = True,
+        run_id: str | None = None,
     ) -> McpJobRecord:
         if not task_names:
             raise ValueError("task_names 不能为空")
@@ -532,7 +659,8 @@ class LeitingMcpRuntime:
         if unknown:
             raise ValueError(f"未知任务名：{unknown}，可选：{list(TASK_ENTRY_MAP.keys())}")
 
-        with self._job_lock:
+        with self._control_lock, self._job_lock:
+            self._require_handoff_complete()
             if self.is_busy():
                 assert self._active_job is not None
                 raise RuntimeError(
@@ -540,8 +668,12 @@ class LeitingMcpRuntime:
                     "请先等待结束或调用 cancel_job。"
                 )
             if self._watcher_in_battle:
-                self._watcher_battle_stop.set()
+                raise RuntimeError("战斗守护仍在运行，请先调用 take_control")
 
+            if run_id is None and diamond_budget is None:
+                diamond_budget = 5000
+            session = self._open_run(run_id, diamond_budget, vip_no_ads)
+            self._clear_stop()
             plan = list(task_names)
             if append_report and "session_report" not in plan and "yolo_auto_combat" not in plan:
                 plan.append("session_report")
@@ -552,11 +684,11 @@ class LeitingMcpRuntime:
                 tasks=plan,
                 status="queued",
                 started_at=datetime.now().isoformat(timespec="seconds"),
-                diamond_budget=max(0, int(diamond_budget)),
+                diamond_budget=session.config.diamond_budget,
+                run_id=session.run_id,
             )
             self._active_job = rec
             self._jobs[job_id] = rec
-            self._cancel_event.clear()
 
             t = threading.Thread(
                 target=self._run_job_worker,
@@ -577,9 +709,12 @@ class LeitingMcpRuntime:
         t0 = time.monotonic()
         rec.status = "running"
         try:
-            # 每次新异步任务重启干净 AgentServer 会话，确保 SESSION 账本与 run_id 全新
-            self._ensure_connected(need_agent=True)
+            # The AgentServer reloads task state, while the per-run ledger survives handoffs.
+            self._ensure_connected(need_agent=False)
             with self._io_lock:
+                if self._cancel_event.is_set():
+                    rec.status = "cancelled"
+                    return
                 self._start_agent_server()
 
             base_override: dict[str, Any] = {
@@ -592,6 +727,14 @@ class LeitingMcpRuntime:
             }
             for k, v in user_overrides.items():
                 base_override[k] = v
+            report_dir = self.project_root / "runtime"
+            rep_json = report_dir / f"report_{rec.job_id}.json"
+            rep_html = rep_json.with_suffix(".html")
+            base_override["Task_SessionReport"] = {"custom_action_param": {
+                "event": "flush_summary",
+                "report_path": str(rep_json),
+                "html_path": str(rep_html),
+            }}
 
             for task_key in rec.tasks:
                 if self._cancel_event.is_set():
@@ -604,7 +747,12 @@ class LeitingMcpRuntime:
                 rec.elapsed_seconds = round(time.monotonic() - t0, 1)
 
                 with self._io_lock:
-                    job = self._tasker.post_task(entry, base_override).wait()
+                    with self._job_lock:
+                        if self._cancel_event.is_set():
+                            rec.status = "cancelled"
+                            break
+                        job = self._tasker.post_task(entry, base_override)
+                    job.wait()
                     succeeded = bool(job.succeeded)
 
                 if self._cancel_event.is_set():
@@ -628,21 +776,30 @@ class LeitingMcpRuntime:
                 if not rec.message:
                     rec.message = f"已完成 {len(rec.completed_tasks)}/{len(rec.tasks)} 个任务"
 
-            rep_json = self.project_root / "runtime" / "last_report.json"
-            rep_html = self.project_root / "runtime" / "last_report.html"
-            if rep_json.exists():
-                rec.report_path = str(rep_json)
-                rec.report_summary = json.loads(rep_json.read_text(encoding="utf-8"))
-            if rep_html.exists():
-                rec.html_report_path = str(rep_html)
+            if rec.status != "cancelled" and "session_report" in rec.completed_tasks and rep_json.is_file():
+                summary = json.loads(rep_json.read_text(encoding="utf-8"))
+                if summary.get("run_id") == rec.run_id:
+                    rec.report_path = str(rep_json)
+                    rec.report_summary = summary
+                    rep_json.with_suffix(".partial.json").unlink(missing_ok=True)
+                    self._publish_report(rep_json, report_dir / "last_report.json")
+                    if rep_html.is_file():
+                        rec.html_report_path = str(rep_html)
+                        self._publish_report(rep_html, report_dir / "last_report.html")
         except Exception as exc:
             logger.exception("MCP 异步任务执行异常")
-            rec.status = "failed"
-            rec.message = f"运行异常：{exc}"
+            rec.status = "cancelled" if self._cancel_event.is_set() else "failed"
+            rec.message = "任务已停止" if rec.status == "cancelled" else f"运行异常：{exc}"
         finally:
             rec.current_task = ""
             rec.finished_at = datetime.now().isoformat(timespec="seconds")
             rec.elapsed_seconds = round(time.monotonic() - t0, 1)
+
+    @staticmethod
+    def _publish_report(source: Path, target: Path) -> None:
+        temp = target.with_suffix(target.suffix + ".tmp")
+        shutil.copyfile(source, temp)
+        temp.replace(target)
 
     def get_job_status(self, job_id: str | None = None) -> dict[str, Any]:
         with self._job_lock:
@@ -652,37 +809,179 @@ class LeitingMcpRuntime:
             out = target.to_dict()
             out["found"] = True
             out["busy"] = self.is_busy()
+            out["takeover_pending"] = self._takeover_pending
             return out
 
-    def cancel_job(self) -> dict[str, Any]:
-        self._cancel_event.set()
-        self._watcher_battle_stop.set()
-        watcher_paused = False
-        if self._watcher_in_battle:
-            self._watcher_enabled = False
-            watcher_paused = True
-        try:
-            STOP_FLAG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            STOP_FLAG_FILE.write_text("stop", encoding="utf-8")
-        except Exception:
-            pass
-        if self._tasker is not None:
-            try:
-                self._tasker.post_stop().wait()
-            except Exception:
-                pass
-        msg = "已下发任务停止与松手信号" + ("（已暂停守护接管）" if watcher_paused else "")
-        return {"ok": True, "message": msg, "watcher_paused": watcher_paused}
+    def _request_tasker_stop(self) -> None:
+        tasker = self._tasker
+        if tasker is None or not (tasker.running or tasker.stopping):
+            return
+        if self._stop_thread and self._stop_thread.is_alive():
+            return
 
-    def get_last_report(self) -> dict[str, Any]:
+        def stop() -> None:
+            try:
+                job = tasker.post_stop()
+                self._stop_posted.set()
+                if not job.wait().succeeded:
+                    self._stop_error = "MaaFramework 未确认停止"
+            except Exception as exc:
+                self._stop_error = str(exc)
+
+        self._stop_error = ""
+        self._stop_posted.clear()
+        self._stop_thread = threading.Thread(target=stop, daemon=True, name="leiting-stop")
+        self._stop_thread.start()
+
+    def _kill_agent_worker(self) -> bool:
+        proc = self._agent_proc
+        if proc is None or proc.poll() is not None:
+            return False
+        if os.name == "nt":
+            # The Windows venv launcher can have a second Python process.
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                timeout=3, creationflags=subprocess.CREATE_NO_WINDOW, check=False,
+            )
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=0.6)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1)
+        return True
+
+    @staticmethod
+    def _join_threads(seconds: float, *threads: threading.Thread | None) -> bool:
+        deadline = time.monotonic() + seconds
+        for thread in threads:
+            if thread and thread.is_alive():
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        return not any(thread and thread.is_alive() for thread in threads)
+
+    def _wait_for_stop(self, seconds: float) -> bool:
+        return self._join_threads(seconds, self._worker_thread, self._watcher_thread, self._stop_thread) and not (
+            self._tasker and (self._tasker.running or self._tasker.stopping)
+        )
+
+    def _retire_stopped_engine(self) -> bool:
+        """Discard a Maa engine whose stop acknowledgement hung after the worker exited."""
+        if not self._join_threads(0, self._worker_thread, self._watcher_thread):
+            return False
+        if not self._stop_posted.is_set() or self._agent_proc is None or self._agent_proc.poll() is None:
+            return False
+        self._retired_engines = [engine for engine in self._retired_engines if engine[0].is_alive()]
+        if self._stop_thread and self._stop_thread.is_alive():
+            # Keep the native handles valid for the existing wait call. New
+            # operations receive a new Tasker and a new controller queue.
+            self._retired_engines.append((
+                self._stop_thread, self._tasker, self._controller, self._resource, self._agent_client,
+            ))
+        self._stop_thread = None
+        self._tasker = self._controller = self._resource = self._agent_client = self._agent_proc = None
+        self._screencap_backend = "unconnected"
+        return True
+
+    def take_control(self, job_id: str | None = None, *, return_screen: bool = True) -> dict[str, Any]:
+        """Stop old inputs, release contacts, then observe the actual handoff frame."""
+        if not self._control_lock.acquire(timeout=1.0):
+            return {"ok": False, "can_control": False, "reason": "另一个控制操作仍在收尾"}
+        try:
+            with self._job_lock:
+                active = self._active_job
+                if job_id is not None and (active is None or active.job_id != job_id):
+                    return {"ok": False, "can_control": False, "reason": "目标任务已不是当前任务"}
+                self._takeover_pending = True
+                self._cancel_event.set()
+                self._watcher_enabled = False
+                self._watcher_stop_event.set()
+                self._watcher_battle_stop.set()
+
+            self._stop_flag.parent.mkdir(parents=True, exist_ok=True)
+            self._stop_flag.write_text("stop", encoding="utf-8")
+            # Let the Director leave its in-flight reverse call before Maa
+            # stops the controller it is currently waiting on.
+            self._join_threads(0.65, self._worker_thread, self._watcher_thread)
+            self._request_tasker_stop()
+            forced = False
+            retired = False
+            stopped = self._wait_for_stop(HANDOFF_TIMEOUT_SECONDS)
+            if not stopped:
+                forced = self._kill_agent_worker()
+                self._request_tasker_stop()
+                stopped = self._wait_for_stop(HANDOFF_TIMEOUT_SECONDS)
+                if not stopped:
+                    stopped = retired = self._retire_stopped_engine()
+
+            result = {
+                "ok": False,
+                "can_control": False,
+                "job_id": active.job_id if active else None,
+                "run_id": self._mcp_session.run_id if self._mcp_session.ledger else None,
+                "forced_agent_stop": forced,
+                "retired_engine": retired,
+            }
+            if not stopped:
+                result["reason"] = self._stop_error or "旧任务或触控队列仍在停止中，可继续看屏并重试接管"
+                return result
+
+            from agent.combat.mumu_fast_io import release_game_touches
+
+            if retired:
+                self._ensure_connected(need_agent=False)
+            if self._controller is not None:
+                release_game_touches(self._controller, mumu_path=self.mumu_path)
+            if return_screen:
+                screen, image = self.get_screen()
+                result.update(screen=screen, _image=image)
+            self._takeover_pending = False
+            result.update(ok=True, can_control=True, contacts_released=True)
+            return result
+        except Exception as exc:
+            logger.exception("MCP 控制权交接失败")
+            return {"ok": False, "can_control": False, "reason": str(exc)}
+        finally:
+            self._control_lock.release()
+
+    def cancel_job(self) -> dict[str, Any]:
+        return self.take_control(return_screen=False)
+
+    def get_last_report(self, job_id: str | None = None) -> dict[str, Any]:
+        with self._job_lock:
+            record = self._jobs.get(job_id) if job_id else self._active_job
+            if record and record.report_summary is not None:
+                return {
+                    "found": True, "job_id": record.job_id,
+                    "json_path": record.report_path, "html_path": record.html_report_path,
+                    "report": record.report_summary,
+                }
+            requested = job_id or (record.job_id if record else "")
+            if re.fullmatch(r"job_\d{6}_[0-9a-f]{6}", requested):
+                base = self.project_root / "runtime" / f"report_{requested}"
+                for path in (base.with_suffix(".json"), base.with_suffix(".partial.json")):
+                    if not path.is_file():
+                        continue
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    partial = path.name.endswith(".partial.json")
+                    if partial and (record is None or record.status in ("cancelled", "failed", "completed")):
+                        for task in data["tasks"]:
+                            if task["status"] == "running":
+                                task.update(status="incomplete", message=task["message"] or "模块中断，尚未确认结果")
+                    html = base.with_suffix(".html")
+                    return {"found": True, "partial": partial, "job_id": requested,
+                            "json_path": str(path), "html_path": str(html) if html.exists() else "",
+                            "report": data}
+            if job_id or record:
+                return {"found": False, "job_id": job_id or record.job_id, "message": "该任务无本轮战报"}
         rep_json = self.project_root / "runtime" / "last_report.json"
         rep_html = self.project_root / "runtime" / "last_report.html"
-        if not rep_json.exists():
+        if not rep_json.is_file():
             return {"found": False, "message": "尚未生成过战报"}
         return {
             "found": True,
             "json_path": str(rep_json),
-            "html_path": str(rep_html) if rep_html.exists() else "",
+            "html_path": str(rep_html) if rep_html.is_file() else "",
             "report": json.loads(rep_json.read_text(encoding="utf-8")),
         }
 
@@ -722,26 +1021,27 @@ class LeitingMcpRuntime:
 
         threading.Thread(target=_bg, name="mcp-yolo-prewarm", daemon=True).start()
 
+    @classmethod
+    def _in_combat_hud(cls, bgr: Any, items: list[dict[str, Any]]) -> bool:
+        if any(re.search(r"复活机会|本次得分|战斗结算", item["text"]) for item in items):
+            return False
+        score = any(item["box"][1] < 65 and "得分" in item["text"] and item["score"] >= .7 for item in items)
+        return cls._hp_metrics(bgr)[0] or (score and battle_badge_visible_bgr(bgr))
+
     @staticmethod
     def _hp_metrics(bgr: Any) -> tuple[bool, float, bool]:
         import numpy as np
 
         if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[0] < 200 or bgr.shape[1] < 640:
             return False, 1.0, False
-        # 双重护栏：顶部血条黄/绿像素 + 左上角战斗暂停键「||」青蓝高亮像素，杜绝把结算页金横幅误判成血条
-        pc = bgr[16:54, 16:86]
-        pb = pc[:, :, 0].astype(np.float32)
-        pg = pc[:, :, 1].astype(np.float32)
-        pr = pc[:, :, 2].astype(np.float32)
-        pause_px = (pb > 155.0) & (pg > 120.0) & ((pb - pr) > 55.0)
-        pause_visible = (float(np.count_nonzero(pause_px)) / float(pause_px.size)) >= 0.08
+        badge_visible = battle_badge_visible_bgr(bgr)
 
         hc = bgr[30:62, 115:520]
         b = hc[:, :, 0].astype(np.float32)
         g = hc[:, :, 1].astype(np.float32)
         r = hc[:, :, 2].astype(np.float32)
         hp_px = ((r > 170.0) | (g > 150.0)) & ((np.maximum(r, g) - b) > 55.0)
-        hp_visible = pause_visible and ((float(np.count_nonzero(hp_px)) / float(hp_px.size)) >= 0.12)
+        hp_visible = badge_visible and ((float(np.count_nonzero(hp_px)) / float(hp_px.size)) >= 0.12)
         hp_ratio = 1.0
         if hp_visible:
             col_has = np.any(hp_px, axis=0)
@@ -753,7 +1053,7 @@ class LeitingMcpRuntime:
         bg = bc[:, :, 1].astype(np.float32)
         br = bc[:, :, 2].astype(np.float32)
         boss_px = (br > 175.0) & ((br - bg) > 55.0) & ((br - bb) > 55.0)
-        boss_active = pause_visible and ((float(np.count_nonzero(boss_px)) / float(boss_px.size)) >= 0.08)
+        boss_active = badge_visible and ((float(np.count_nonzero(boss_px)) / float(boss_px.size)) >= 0.08)
         return hp_visible, round(hp_ratio, 3), boss_active
 
     @staticmethod
@@ -766,6 +1066,94 @@ class LeitingMcpRuntime:
         except Exception:
             pass
 
+    def _charge(
+        self, kind: str, expected_price: int, *, action_kind: str | None = None,
+        stopped: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        if kind == "revive":
+            result = handle_revive(
+                self._mcp_session, self._capture_revive(), self._capture_revive,
+                lambda point: bool(self._controller.post_click(*point).wait().succeeded),
+                action_kind=action_kind or "revive", stopped=stopped or (lambda: False),
+                allow_paid=True, expected_price=expected_price, auto_decline=False,
+            )
+            return {
+                "ok": result.kind == "paid_revive", "price": result.price,
+                "pending": result.kind == "pending", "reason": result.reason,
+                "run_id": self._mcp_session.run_id,
+                "paid_revives_used": self._mcp_session.paid_revives_used,
+                "remaining_budget": self._mcp_session.diamonds_remaining_budget,
+            }
+        spec = MCP_PURCHASES.get(kind)
+        if spec is None or expected_price not in spec[0]:
+            return {"ok": False, "reason": "此场景或价格没有经过校准"}
+        _, keywords, context_roi, price_roi, target = spec
+        frames: list[OfferFrame] = []
+        for index in range(2):
+            if index:
+                time.sleep(0.30)
+            frame = self._observer.capture()
+            context = self._observer.recognize(frame, roi=context_roi)
+            price = self._observer.recognize(frame, roi=price_roi)
+            keyword_scores = [max((item["score"] for item in context if word in item["text"]), default=0) for word in keywords]
+            frames.append(OfferFrame(
+                tuple(item["text"] for item in context),
+                tuple(item["text"] for item in price),
+                min(*keyword_scores, min((item["score"] for item in price), default=0)),
+            ))
+        remaining = None
+        if kind == "stamina":
+            count = self._observer.recognize(frame, roi=[70, 685, 270, 55])
+            remaining = parse_remaining_count(" ".join(item["text"] for item in count))
+            if remaining is None or remaining <= 0:
+                return {"ok": False, "reason": "未确认有可购买的体力次数"}
+        ledger = self._mcp_session
+        reservation, reason = AssetSafetyGuard(ledger).reserve_purchase(
+            frames, action_kind=action_kind or kind, allowed_costs=[expected_price],
+            required_keywords=keywords,
+        )
+        if reservation is None:
+            return {"ok": False, "reason": reason}
+        if stopped and stopped():
+            ledger.resolve_spend(reservation, clicked=False)
+            return {"ok": False, "reason": "已停止"}
+
+        if not self._controller.post_click(*target).wait().succeeded:
+            return {"ok": False, "pending": True, "reason": "扣钻触控未获确认"}
+        for _ in range(3):
+            time.sleep(0.55)
+            if stopped and stopped():
+                return {"ok": False, "pending": True, "reason": "交接后须核对已发出的扣钻操作"}
+            after = self._observer.capture()
+            if kind == "stamina":
+                items = self._observer.recognize(after, roi=[70, 685, 270, 55])
+                count = parse_remaining_count(" ".join(item["text"] for item in items))
+                verified = count is not None and remaining is not None and count < remaining
+            else:
+                items = self._observer.recognize(after, roi=price_roi)
+                verified = any("已激活" in item["text"] for item in items)
+            if verified:
+                ledger.resolve_spend(reservation, clicked=True)
+                return {
+                    "ok": True, "price": reservation.amount, "run_id": ledger.run_id,
+                    "remaining_budget": ledger.diamonds_remaining_budget, "paid_revives_used": ledger.paid_revives_used,
+                }
+        return {"ok": False, "pending": True, "reason": "已点击，结果待核实，账本保留本笔预算"}
+
+    def guarded_spend(
+        self, kind: str, expected_price: int, *, run_id: str, return_screen: bool = True,
+    ) -> dict[str, Any]:
+        with self._idle_input():
+            self._open_run(run_id, None, self._mcp_session.config.vip_no_ads)
+            frame = self._observer.capture()
+            items = self._observer.recognize(frame) if return_screen else []
+            result = self._charge(kind, expected_price)
+            return self._with_action_screen(result, frame, items, return_screen)
+
+    def _capture_revive(self) -> ReviveScreen:
+        frame = self._observer.capture()
+        return ReviveScreen(self._observer.recognize(frame), self._hp_metrics(frame.bgr)[0])
+
     def _handle_mcp_revive_popup(
         self,
         items: list[dict[str, Any]],
@@ -775,66 +1163,14 @@ class LeitingMcpRuntime:
         allow_40_revive: bool,
         paid_revives_used: int,
     ) -> str:
-        """在 MCP 战斗循环中处理坠机复活弹窗（优先 VIP/免费复活 -> 可选双帧 40 钻护栏 -> 蓝 X 放弃）。"""
-        has_revive = any("复活" in it["text"] and 440 <= it["box"][1] <= 880 for it in items)
-        if not has_revive:
-            return "none"
-
-        if allow_free_revive:
-            for it in items:
-                x, y, _w, _h = it["box"]
-                txt = it["text"].strip()
-                if not (100 <= x <= 620 and 540 <= y <= 880):
-                    continue
-                if re.search(r"(免费复活|免广告|观看广告|看广告|^免费$)", txt):
-                    if re.search(r"\d", txt) or any(k in txt for k in ("钻石", "购买", "充值")):
-                        continue
-                    cx, cy = it["center"]
-                    self._controller.post_click(cx, cy).wait()
-                    time.sleep(1.5)
-                    return "free_revive"
-
-        if allow_40_revive and paid_revives_used < 1:
-            guard = AssetSafetyGuard(self._mcp_session, required_frames=2)
-            frames: list[OfferFrame] = []
-            for idx in range(2):
-                if idx > 0:
-                    time.sleep(0.35)
-                ctx_items = self._run_ocr_boxes(roi=[120, 440, 480, 440])
-                price_items = self._run_ocr_boxes(roi=[210, 585, 300, 145])
-                if not ctx_items or not price_items:
-                    frames = []
-                    break
-                min_conf = min(min(it["score"] for it in ctx_items), min(it["score"] for it in price_items))
-                frames.append(
-                    OfferFrame(
-                        context_texts=tuple(it["text"] for it in ctx_items),
-                        price_texts=tuple(it["text"] for it in price_items),
-                        min_confidence=min_conf,
-                    )
-                )
-            decision = guard.evaluate_purchase(
-                frames,
-                allowed_costs=[40],
-                required_keywords=["复活"],
-                min_confidence=0.90,
-            )
-            if decision.approved and decision.price is not None:
-                self._controller.post_click(360, 658).wait()
-                time.sleep(1.2)
-                self._mcp_session.record_spend(f"{mode}_revive", decision.price, reason="MCP 战斗复活双帧确认通过")
-                return "paid_revive"
-
-        # 放弃复活：优先文字按钮，否则点击蓝 X (614, 558)
-        for it in items:
-            if 660 <= it["box"][1] <= 980 and re.search(r"放弃|取消|不复活", it["text"]):
-                cx, cy = it["center"]
-                self._controller.post_click(cx, cy).wait()
-                time.sleep(1.0)
-                return "declined"
-        self._controller.post_click(614, 558).wait()
-        time.sleep(1.0)
-        return "declined"
+        result = handle_revive(
+            self._mcp_session, ReviveScreen(items), self._capture_revive,
+            lambda point: bool(self._controller.post_click(*point).wait().succeeded),
+            action_kind=f"{mode}_revive", stopped=self._cancel_event.is_set,
+            allow_free=allow_free_revive, allow_paid=allow_40_revive,
+            paid_revives_used=paid_revives_used,
+        )
+        return result.kind
 
     def _run_mcp_yolo_battle_loop(
         self,
@@ -856,11 +1192,7 @@ class LeitingMcpRuntime:
 
         t0 = time.monotonic()
         tel = CombatTelemetry(active=True, mode=mode, started_at=time.time(), result="running")
-        try:
-            if STOP_FLAG_FILE.exists():
-                STOP_FLAG_FILE.unlink()
-        except Exception:
-            pass
+        tel.paid_revives_used = self._mcp_session.paid_revives_used
 
         detector = self._get_warm_yolo_detector(model_path)
         tel.backend = detector.backend_name
@@ -893,7 +1225,7 @@ class LeitingMcpRuntime:
             while (time.monotonic() - t0) < timeout_seconds:
                 if (
                     self._cancel_event.is_set()
-                    or STOP_FLAG_FILE.exists()
+                    or self._stop_flag.exists()
                     or (stop_predicate is not None and stop_predicate())
                 ):
                     tel.result = "cancelled"
@@ -1013,6 +1345,13 @@ class LeitingMcpRuntime:
 
                 items = self._run_ocr_boxes()
                 merged = "".join(it["text"] for it in items)
+                score_page = any(
+                    210 <= it["center"][1] <= 415 and it["text"].strip() in ("本次得分", "战斗结算", "竞赛结果")
+                    and it["score"] >= .8
+                    for it in items
+                )
+                if not combat_started and (score_page or revive_chances(ReviveScreen(items)) is not None):
+                    combat_started = True
                 if combat_started:
                     revive_res = self._handle_mcp_revive_popup(
                         items,
@@ -1022,10 +1361,14 @@ class LeitingMcpRuntime:
                         paid_revives_used=tel.paid_revives_used,
                     )
                     if revive_res != "none":
+                        if revive_res in ("pending", "unconfirmed"):
+                            tel.result = "awaiting_confirmation"
+                            tel.note = "复活操作后画面或扣钻待核实"
+                            break
                         if revive_res == "free_revive":
                             tel.extra["free_revives_used"] = int(tel.extra.get("free_revives_used", 0)) + 1
                         elif revive_res == "paid_revive":
-                            tel.paid_revives_used += 1
+                            tel.paid_revives_used = self._mcp_session.paid_revives_used
                         if revive_res in ("free_revive", "paid_revive"):
                             planner.reset_life(time.monotonic())
                             tracker.reset()
@@ -1039,7 +1382,7 @@ class LeitingMcpRuntime:
                         break
 
                     # 若已退回带「普通挑战/超限挑战/无尽排行/闯关模式/首页」的大厅
-                    if non_hp_streak >= 3 and any(
+                    if non_hp_streak >= 3 and not score_page and any(
                         k in merged for k in ("普通挑战", "超限挑战", "无尽排行", "闯关模式", "好友竞赛", "首页")
                     ):
                         tel.result = "returned_lobby"
@@ -1047,8 +1390,8 @@ class LeitingMcpRuntime:
                         break
 
                     # 结算按钮：继续 / 确定 / 确认 / 领取（避免误点大厅右下角返回）
-                    is_vic = any(k in merged for k in ("胜利", "过关", "通关", "挑战用时", "击败"))
-                    is_def = any(k in merged for k in ("失败", "阵亡", "战败"))
+                    is_vic = any(k in merged for k in ("战斗胜利", "挑战成功", "通关成功", "过关成功", "VICTORY"))
+                    is_def = has_defeat_message(merged) or "失败" in merged
                     is_settle_ctx = is_vic or is_def or any(k in merged for k in ("本次得分", "战斗结算", "竞赛结果", "奖励"))
                     settle_btn = next(
                         (
@@ -1062,11 +1405,19 @@ class LeitingMcpRuntime:
                         ),
                         None,
                     )
-                    if settle_btn is not None:
+                    if is_settle_ctx and settle_btn is not None and not self._cancel_event.is_set():
                         cx, cy = settle_btn["center"]
                         self._controller.post_click(cx, cy).wait()
                         time.sleep(1.0)
-                        tel.result = "victory" if is_vic else ("defeat" if is_def else "settled")
+                        after = self._run_ocr_boxes()
+                        if not after or any(
+                            it["text"].strip() == settle_btn["text"].strip()
+                            and abs(it["center"][1] - cy) < 40 for it in after
+                        ):
+                            tel.note = "结算按钮已点击，等待画面离开结算页"
+                            continue
+                        tel.result = "defeat" if is_def else ("victory" if is_vic else "settled")
+                        self._mcp_session.finish_battle()
                         tel.note = f"战斗结算（点击 {settle_btn['text']}）"
                         break
 
@@ -1115,6 +1466,8 @@ class LeitingMcpRuntime:
                             break
         finally:
             drag.release_all()
+            if tel.result in ("victory", "defeat", "returned_lobby"):
+                self._mcp_session.finish_battle()
             tel.active = False
             tel.elapsed_seconds = round(time.monotonic() - t0, 1)
             self._write_telemetry(tel)
@@ -1130,9 +1483,11 @@ class LeitingMcpRuntime:
         allow_40_revive: bool = False,
         target_fps: float = 30.0,
         model_path: str | None = None,
+        run_id: str | None = None,
     ) -> McpJobRecord:
         """在当前 Session 1 MCP 进程内以常驻热 GPU 模型秒启 30+ FPS YOLO 实时避弹战斗。"""
-        with self._job_lock:
+        with self._control_lock, self._job_lock:
+            self._require_handoff_complete()
             if self.is_busy():
                 assert self._active_job is not None
                 raise RuntimeError(
@@ -1140,7 +1495,12 @@ class LeitingMcpRuntime:
                     "请先等待结束或调用 cancel_job。"
                 )
             if self._watcher_in_battle:
-                self._watcher_battle_stop.set()
+                raise RuntimeError("战斗守护仍在运行，请先调用 take_control")
+            if run_id is None and self._mcp_session.ledger:
+                run_id = self._mcp_session.run_id
+            budget = (200 if allow_40_revive else 0) if run_id is None else None
+            session = self._open_run(run_id, budget, allow_free_revive)
+            self._clear_stop()
             job_id = f"yolo_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
             rec = McpJobRecord(
                 job_id=job_id,
@@ -1148,11 +1508,11 @@ class LeitingMcpRuntime:
                 status="queued",
                 current_task=f"yolo_auto_combat ({mode})",
                 started_at=datetime.now().isoformat(timespec="seconds"),
-                diamond_budget=200 if allow_40_revive else 0,
+                diamond_budget=session.config.diamond_budget,
+                run_id=session.run_id,
             )
             self._active_job = rec
             self._jobs[job_id] = rec
-            self._cancel_event.clear()
 
             t = threading.Thread(
                 target=self._run_yolo_combat_worker,
@@ -1190,8 +1550,14 @@ class LeitingMcpRuntime:
                     initial_combat_started=False,
                     on_progress=lambda cur_tel: setattr(rec, "elapsed_seconds", cur_tel.elapsed_seconds),
                 )
-            rec.completed_tasks.append("yolo_auto_combat")
-            rec.status = "cancelled" if tel.result == "cancelled" else "completed"
+            if tel.result == "cancelled":
+                rec.status = "cancelled"
+            elif tel.result in ("never_started", "timeout", "awaiting_confirmation"):
+                rec.status = "failed"
+                rec.failed_task = "yolo_auto_combat"
+            else:
+                rec.status = "completed"
+                rec.completed_tasks.append("yolo_auto_combat")
             rec.message = (
                 f"YOLO 自动战斗结束：{tel.result}（{tel.backend}, 平均 {tel.avg_fps} FPS, "
                 f"推理 {tel.avg_infer_ms}ms, 识弹 {tel.bullets_detected_total}, 激光 {tel.lasers_detected_total}, "
@@ -1217,13 +1583,18 @@ class LeitingMcpRuntime:
         poll_interval: float = 0.6,
     ) -> dict[str, Any]:
         """开启或关闭「进战自动接管」守护模式：空闲时低频巡检画面，一旦进入任意战斗即秒启 GPU YOLO 接管。"""
-        with self._watcher_lock:
+        with self._control_lock, self._watcher_lock:
             self._watcher_allow_free_revive = bool(allow_free_revive)
             self._watcher_allow_40_revive = bool(allow_40_revive)
             self._watcher_target_fps = max(10.0, min(60.0, float(target_fps)))
             self._watcher_poll_interval = max(0.25, min(5.0, float(poll_interval)))
 
             if enabled:
+                self._require_handoff_complete()
+                if not self.is_busy() and not self._watcher_in_battle:
+                    if not self._mcp_session.ledger:
+                        self._open_run(None, 200 if allow_40_revive else 0, allow_free_revive)
+                    self._clear_stop()
                 self._watcher_stop_event.clear()
                 self._watcher_battle_stop.clear()
                 self._watcher_enabled = True
@@ -1233,6 +1604,7 @@ class LeitingMcpRuntime:
                     t.start()
             else:
                 self._watcher_enabled = False
+                self._watcher_stop_event.set()
                 self._watcher_battle_stop.set()
 
         return self.get_watcher_status()
@@ -1257,12 +1629,12 @@ class LeitingMcpRuntime:
         while not self._watcher_stop_event.is_set() and self._watcher_enabled:
             if self.is_busy():
                 combat_streak = 0
-                time.sleep(self._watcher_poll_interval)
+                self._watcher_stop_event.wait(self._watcher_poll_interval)
                 continue
 
             acquired = self._io_lock.acquire(blocking=False)
             if not acquired:
-                time.sleep(0.15)
+                self._watcher_stop_event.wait(0.15)
                 continue
 
             try:
@@ -1279,14 +1651,13 @@ class LeitingMcpRuntime:
                     combat_streak = 0
 
                 if combat_streak >= 2:
+                    with self._job_lock:
+                        if self.is_busy() or not self._watcher_enabled:
+                            combat_streak = 0
+                            continue
+                        self._watcher_in_battle = True
+                        self._watcher_battle_stop.clear()
                     logger.info("进战自动接管守护：连续 2 帧检测到战斗 HUD，立刻接管实时避弹战斗")
-                    self._watcher_in_battle = True
-                    self._watcher_battle_stop.clear()
-                    try:
-                        if STOP_FLAG_FILE.exists():
-                            STOP_FLAG_FILE.unlink()
-                    except Exception:
-                        pass
                     tel = self._run_mcp_yolo_battle_loop(
                         mode="auto_watcher",
                         timeout_seconds=360.0,
@@ -1308,12 +1679,12 @@ class LeitingMcpRuntime:
                     self._watcher_last_error = str(exc)
                 logger.warning("进战自动接管守护轮询异常：%s", exc)
                 combat_streak = 0
-                time.sleep(1.5)
+                self._watcher_stop_event.wait(1.5)
             finally:
                 self._watcher_in_battle = False
                 self._io_lock.release()
 
-            time.sleep(self._watcher_poll_interval)
+            self._watcher_stop_event.wait(self._watcher_poll_interval)
 
     def record_combat_frames(
         self,
@@ -1446,8 +1817,11 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
 
         if not return_screen:
             return [TextContent(type="text", text=json.dumps(res, ensure_ascii=False))]
-        payload, jpeg_bytes = rt.get_screen(with_ocr=True)
-        merged = {"action_result": res, "screen": payload}
+        jpeg_bytes = res.pop("_image", None)
+        screen = res.pop("screen", None)
+        if jpeg_bytes is None:
+            screen, jpeg_bytes = rt.get_screen(with_ocr=True)
+        merged = {"action_result": res, "screen": screen}
         return [
             TextContent(type="text", text=json.dumps(merged, ensure_ascii=False)),
             ImageContent(
@@ -1456,6 +1830,11 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
                 mimeType="image/jpeg",
             ),
         ]
+
+    @mcp.tool()
+    def plan_equipment_growth(equipped: list[EquippedGear], shop: list[ExchangeItem], starlight: int | None = None) -> dict:
+        """根据实机确认的主队战神、两件配方本体阶数与同品质库存、星辉商品出养成目标。owned / needed 使用四星蓝装等价件数；未知填 null。"""
+        return plan_growth(equipped, shop, starlight)
 
     @mcp.tool()
     def list_tasks() -> dict[str, Any]:
@@ -1470,13 +1849,19 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
                     "daily_shop_explore",
                     "daily_stamina_friends",
                     "daily_treasure_hunt",
+                    "daily_equipment_growth",
+                    "configure_boss_rewards",
                     "warehouse_maintain",
                     "sweep_hero_and_levels",
+                    "sweep_advance_materials",
                     "sweep_events_and_boss",
                     "team_daily",
                     "challenge_overlimit",
+                    "challenge_endless_group",
+                    "challenge_endless_championship",
                     "challenge_endless",
                     "challenge_cruise",
+                    "daily_rotating_events",
                     "daily_mail_and_rewards",
                     "session_report",
                 ],
@@ -1484,8 +1869,10 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
                     "startup_and_home",
                     "daily_stamina_friends",
                     "sweep_hero_and_levels",
+                    "sweep_advance_materials",
                     "sweep_events_and_boss",
                     "challenge_endless",
+                    "daily_rotating_events",
                     "daily_mail_and_rewards",
                     "session_report",
                 ],
@@ -1499,11 +1886,13 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
     @mcp.tool()
     def start_task(
         task_names: list[str],
-        diamond_budget: int = 5000,
+        diamond_budget: int | None = None,
         vip_no_ads: bool = True,
         pipeline_overrides: dict[str, Any] | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         """异步启动一个或多个游戏自动化任务（立刻返回 job_id，不会超时）。
+        每日定时使用 run_id="daily_stamina_YYYYMMDD"（本地日期），首次显式传入预算，同日买体力、转盘和 BOSS 扫荡共用。
         例如 task_names=["startup_and_home", "sweep_events_and_boss", "challenge_endless"]。
         """
         rec = rt.start_tasks(
@@ -1511,6 +1900,7 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
             diamond_budget=diamond_budget,
             vip_no_ads=vip_no_ads,
             pipeline_overrides=pipeline_overrides,
+            run_id=run_id,
         )
         return rec.to_dict()
 
@@ -1520,12 +1910,18 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         return rt.get_job_status(job_id)
 
     @mcp.tool()
-    def cancel_job() -> dict[str, Any]:
-        """立刻安全中止当前正在运行的任务或 YOLO 自动战斗，松开所有触控并释放模拟器锁。"""
-        return rt.cancel_job()
+    async def cancel_job() -> dict[str, Any]:
+        """停止当前任务及触控。仅 can_control=true 表示已完成交接。"""
+        return await asyncio.to_thread(rt.cancel_job)
 
     @mcp.tool(structured_output=False)
-    def get_screen(
+    async def take_control(job_id: str | None = None) -> list[Any]:
+        """停止指定当前任务或战斗、松手并返回交接后截图。仅 can_control=true 可以继续操作。"""
+        res = await asyncio.to_thread(rt.take_control, job_id)
+        return _format_action_result(res, return_screen=bool(res.get("can_control")))
+
+    @mcp.tool(structured_output=False)
+    async def get_screen(
         with_ocr: bool = True,
         return_image: bool = True,
         save_path: str | None = None,
@@ -1533,7 +1929,7 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         """实时截取 MuMu 12 游戏画面，返回顶部资源（体力/金币/钻石）、全屏 OCR 坐标与画面图像，用于看屏排障或玩新活动。"""
         from mcp.types import ImageContent, TextContent
 
-        payload, jpeg_bytes = rt.get_screen(with_ocr=with_ocr, save_path=save_path)
+        payload, jpeg_bytes = await asyncio.to_thread(rt.get_screen, with_ocr=with_ocr, save_path=save_path)
         result: list[Any] = [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
         if return_image:
             result.append(
@@ -1546,19 +1942,23 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         return result
 
     @mcp.tool(structured_output=False)
-    def tap(
+    async def tap(
         x: int,
         y: int,
         wait_ms: int = 800,
         allow_diamond_spend: bool = False,
         return_screen: bool = False,
+        expect_text: str | None = None,
     ) -> list[Any]:
         """点击 720x1280 逻辑坐标系中的 (x, y)。默认开启防误扣钻护栏；传 return_screen=True 可一步拿回点击后的新画面与 OCR。"""
-        res = rt.tap(x, y, wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend)
+        res = await asyncio.to_thread(
+            rt.tap, x, y, wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend,
+            expect_text=expect_text, return_screen=return_screen,
+        )
         return _format_action_result(res, return_screen=return_screen)
 
     @mcp.tool(structured_output=False)
-    def swipe(
+    async def swipe(
         x1: int,
         y1: int,
         x2: int,
@@ -1566,21 +1966,39 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         duration_ms: int = 400,
         wait_ms: int = 800,
         return_screen: bool = False,
+        expect_text: str | None = None,
     ) -> list[Any]:
         """在 720x1280 逻辑坐标系中滑动屏幕；传 return_screen=True 可直接返回滑动后的画面与 OCR。"""
-        res = rt.swipe(x1, y1, x2, y2, duration_ms=duration_ms, wait_ms=wait_ms)
+        res = await asyncio.to_thread(
+            rt.swipe, x1, y1, x2, y2, duration_ms=duration_ms, wait_ms=wait_ms,
+            expect_text=expect_text, return_screen=return_screen,
+        )
         return _format_action_result(res, return_screen=return_screen)
 
     @mcp.tool(structured_output=False)
-    def click_text(
+    async def click_text(
         pattern: str,
         roi: list[int] | None = None,
         wait_ms: int = 1000,
         allow_diamond_spend: bool = False,
         return_screen: bool = False,
+        expect_text: str | None = None,
     ) -> list[Any]:
         """按正则在屏幕上查找文字并点击其中心点（可选 roi=[x,y,w,h]）。默认开启防误扣钻护栏；传 return_screen=True 可一步返回新画面。"""
-        res = rt.click_text(pattern, roi=roi, wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend)
+        res = await asyncio.to_thread(
+            rt.click_text, pattern, roi=roi, wait_ms=wait_ms, allow_diamond_spend=allow_diamond_spend,
+            expect_text=expect_text, return_screen=return_screen,
+        )
+        return _format_action_result(res, return_screen=return_screen)
+
+    @mcp.tool(structured_output=False)
+    async def guarded_spend(
+        kind: str, expected_price: int, run_id: str, return_screen: bool = True,
+    ) -> list[Any]:
+        """显式扣钻。支持 stamina、overlimit_max、revive，按双帧价格、场景和既有 run_id 的预算核对。"""
+        res = await asyncio.to_thread(
+            rt.guarded_spend, kind, expected_price, run_id=run_id, return_screen=return_screen,
+        )
         return _format_action_result(res, return_screen=return_screen)
 
     @mcp.tool(structured_output=False)
@@ -1598,9 +2016,9 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         return rt.ensure_home()
 
     @mcp.tool()
-    def get_last_report() -> dict[str, Any]:
+    def get_last_report(job_id: str | None = None) -> dict[str, Any]:
         """获取最近一次运行的完整实效审计战报 JSON、资源净变化与 HTML 报告路径。"""
-        return rt.get_last_report()
+        return rt.get_last_report(job_id)
 
     @mcp.tool()
     def start_yolo_combat(
@@ -1610,15 +2028,18 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         allow_40_revive: bool = False,
         target_fps: float = 30.0,
         model_path: str | None = None,
+        run_id: str | None = None,
+        allow_paid_revive: bool | None = None,
     ) -> dict[str, Any]:
         """启动本地 GPU（RTX 5060 Ti）YOLO11n 弹幕识别与多点拖拽实时避弹自动战斗（常驻热模型 <50ms 秒启，支持优先免费复活与自动处理继续战斗弹窗）。"""
         rec = rt.start_yolo_combat(
             mode=mode,
             timeout_seconds=float(timeout_seconds),
             allow_free_revive=bool(allow_free_revive),
-            allow_40_revive=bool(allow_40_revive),
+            allow_40_revive=allow_40_revive if allow_paid_revive is None else allow_paid_revive,
             target_fps=float(target_fps),
             model_path=model_path,
+            run_id=run_id,
         )
         return rec.to_dict()
 
@@ -1629,12 +2050,13 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         allow_40_revive: bool = False,
         target_fps: float = 30.0,
         poll_interval: float = 0.6,
+        allow_paid_revive: bool | None = None,
     ) -> dict[str, Any]:
         """开启或关闭「进战自动接管」守护模式：只要检测到进入任意战斗（无论是 AI 点进、手动点进还是新活动关卡），自动用热模型接管躲弹幕并在战后松手返还控制权。"""
         return rt.set_auto_combat_watcher(
             bool(enabled),
             allow_free_revive=bool(allow_free_revive),
-            allow_40_revive=bool(allow_40_revive),
+            allow_40_revive=allow_40_revive if allow_paid_revive is None else allow_paid_revive,
             target_fps=float(target_fps),
             poll_interval=float(poll_interval),
         )

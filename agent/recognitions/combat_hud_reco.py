@@ -6,6 +6,7 @@ from typing import Literal, Sequence
 
 import numpy as np
 
+from agent.core.combat_hud import battle_badge_visible_bgr
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 # 实机 720x1280 战斗 HUD 坐标（F6g_live_battle_720x1280.png 校准）
@@ -133,7 +134,7 @@ try:
             if isinstance(img, np.ndarray) and img.shape[0] >= 200 and img.shape[1] >= 640:
                 hx, hy, hw, hh = [int(v) for v in hp_roi]
                 hp_crop = img[hy : hy + hh, hx : hx + hw]
-                hp_bar_visible = detect_player_hp_bar_present_bgr(hp_crop)
+                hp_bar_visible = battle_badge_visible_bgr(img) and detect_player_hp_bar_present_bgr(hp_crop)
                 hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
                 bx, by, bw, bh = [int(v) for v in boss_roi]
                 boss_active = detect_boss_bar_bgr(img[by : by + bh, bx : bx + bw])

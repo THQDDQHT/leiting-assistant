@@ -113,7 +113,7 @@
             "group": [
                 "daily"
             ],
-            "description": "核对免费状态后领取免费宝箱与免费转盘（自动关闭「自动转盘」防止连扣钻）。"
+            "description": "核对免费状态后领取免费宝箱与免费转盘（自动关闭「自动转盘」防止连扣钻）。 在兑换页核验维多利亚的每日免费星辉。"
         },
         {
             "name": "warehouse_maintain",
@@ -141,6 +141,16 @@
             "option": [
                 "opt_sweep_strategy"
             ]
+        },
+        {
+            "name": "sweep_advance_materials",
+            "label": "三星至五星进阶材料补库",
+            "entry": "Task_AdvanceMaterials",
+            "default_check": true,
+            "group": [
+                "sweep"
+            ],
+            "description": "逐项检查库存，优先扫荡最少的材料，补至约 100 个。"
         },
         {
             "name": "sweep_events_and_boss",
@@ -178,6 +188,26 @@
                 "opt_overlimit_target",
                 "opt_overlimit_max_trial"
             ]
+        },
+        {
+            "name": "challenge_endless_group",
+            "label": "无尽限时小组赛",
+            "entry": "Task_EndlessGroup",
+            "default_check": true,
+            "group": [
+                "challenge"
+            ],
+            "description": "从对应赛事入口进入，按可用场次出击及核对计分。"
+        },
+        {
+            "name": "challenge_endless_championship",
+            "label": "无尽争霸赛",
+            "entry": "Task_EndlessChampionship",
+            "default_check": true,
+            "group": [
+                "challenge"
+            ],
+            "description": "从对应赛事入口进入，按可用场次出击及核对计分。"
         },
         {
             "name": "challenge_endless",
@@ -919,8 +949,8 @@
         },
         "opt_cruise_allow_40_revive": {
             "type": "switch",
-            "label": "深空允许单场 1 次 40 钻复活",
-            "default_case": "off",
+            "label": "巡航付费复活（单局最多 2 次）",
+            "default_case": "on",
             "cases": [
                 {
                     "name": "off",
@@ -935,12 +965,13 @@
                 },
                 {
                     "name": "on",
-                    "label": "开启（双帧确认精确 40 钻）",
+                    "label": "开启（双帧核对 20 / 40 钻）",
                     "pipeline_override": {
                         "Cruise_RunDirector": {
                             "custom_action_param": {
                                 "allow_40_diamond_revive": true,
                                 "allowed_revive_costs": [
+                                    20,
                                     40
                                 ]
                             }
@@ -999,6 +1030,14 @@
                 },
                 {
                     "name": "challenge_overlimit",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless_group",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless_championship",
                     "enabled": false
                 },
                 {
@@ -1077,6 +1116,14 @@
                     }
                 },
                 {
+                    "name": "challenge_endless_group",
+                    "enabled": true
+                },
+                {
+                    "name": "challenge_endless_championship",
+                    "enabled": true
+                },
+                {
                     "name": "challenge_endless",
                     "enabled": true,
                     "option": {
@@ -1145,6 +1192,14 @@
                 },
                 {
                     "name": "challenge_overlimit",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless_group",
+                    "enabled": false
+                },
+                {
+                    "name": "challenge_endless_championship",
                     "enabled": false
                 },
                 {

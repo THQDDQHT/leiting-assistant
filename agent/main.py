@@ -25,22 +25,36 @@ REGISTERED_ACTIONS = (
     "LtWarehouseCleanAction",
     "LtOverlimitDirectorAction",
     "LtEndlessDirectorAction",
+    "LtEndlessTournamentAction",
     "LtCruiseDirectorAction",
     "LtCombatPilotAction",
     "LtTeamDailyAction",
+    "LtTreasureStarAction",
+    "LtVerifyFreeDraw",
+    "LtDailyWheel",
+    "LtClaimActivity",
+    "LtAdvanceMaterials",
+    "LtRotatingEvents",
+    "LtEquipmentGrowth",
 )
 
 
 def register_all_modules() -> None:
     """导入全部自定义识别与动作模块以触发 @AgentServer 装饰器注册。"""
+    import agent.actions.equipment_growth  # noqa: F401
+    import agent.actions.rotating_events  # noqa: F401
+    import agent.actions.advance_materials  # noqa: F401
     import agent.actions.combat_pilot  # noqa: F401
     import agent.actions.cruise_director  # noqa: F401
+    import agent.actions.daily_panel  # noqa: F401
     import agent.actions.endless_director  # noqa: F401
+    import agent.actions.endless_tournament  # noqa: F401
     import agent.actions.guarded_purchase  # noqa: F401
     import agent.actions.overlimit_director  # noqa: F401
     import agent.actions.session_reporter  # noqa: F401
     import agent.actions.sweep_planner  # noqa: F401
     import agent.actions.team_daily  # noqa: F401
+    import agent.actions.treasure_star  # noqa: F401
     import agent.actions.warehouse_clean  # noqa: F401
     import agent.recognitions.combat_hud_reco  # noqa: F401
     import agent.recognitions.cruise_equation_reco  # noqa: F401

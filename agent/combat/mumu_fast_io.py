@@ -211,6 +211,18 @@ class FingerDragConfig:
     prefer_direct_nemu_touch: bool = True
 
 
+def release_game_touches(controller: Any, *, mumu_path: str | None = None) -> None:
+    """Explicitly lift both gameplay contacts, including after a child was killed."""
+    direct = _get_shared_nemu_direct_touch(mumu_path=mumu_path)
+    if direct is not None and direct.available:
+        direct.finger_up(1)
+        direct.finger_up(2)
+    elif controller is not None:
+        released = [controller.post_touch_up(contact).wait().succeeded for contact in (0, 1)]
+        if not all(released):
+            raise RuntimeError("无法确认模拟器触点已松开")
+
+
 class FingerDragController:
     """面向 STG 弹幕游戏的多点持续按住拖拽控制器。
 

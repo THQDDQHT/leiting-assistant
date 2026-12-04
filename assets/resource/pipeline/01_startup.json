@@ -24,6 +24,7 @@
         "timeout": 40000,
         "next": [
             "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_UpdateRestart",
             "[JumpBack]Popup_NetworkReconnect",
             "[JumpBack]Popup_EventMatchLater",
             "[JumpBack]Popup_CumulativeLoginClaim",
@@ -49,8 +50,10 @@
         "action": "Click",
         "post_delay": 3000,
         "timeout": 60000,
+        "max_hit": 8,
         "next": [
             "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_UpdateRestart",
             "[JumpBack]Popup_NetworkReconnect",
             "[JumpBack]Popup_EventMatchLater",
             "[JumpBack]Popup_CumulativeLoginClaim",
@@ -59,11 +62,31 @@
             "[JumpBack]Popup_ConfirmGeneric",
             "[JumpBack]Popup_CloseX",
             "[JumpBack]Popup_InterstellarCloseX",
-            "Startup_VerifyHome"
+            "Startup_VerifyHome",
+            "Startup_EnterGame"
         ],
         "on_error": [
             "Startup_ReportFailure"
         ]
+    },
+    "Popup_UpdateRestart": {
+        "recognition": "OCR",
+        "expected": "^重启游戏$|请重启游戏|更新完成.*重启",
+        "roi": [180, 540, 360, 260],
+        "action": "Click",
+        "target": [297, 718, 126, 38],
+        "post_delay": 5500,
+        "max_hit": 3,
+        "next": [
+            "Startup_RelaunchAfterUpdate"
+        ]
+    },
+    "Startup_RelaunchAfterUpdate": {
+        "recognition": "DirectHit",
+        "action": "StartApp",
+        "package": "com.a5game.ltzj.jj/com.cocos.game.AppActivity",
+        "post_delay": 4500,
+        "max_hit": 3
     },
     "Startup_VerifyHome": {
         "recognition": "OCR",

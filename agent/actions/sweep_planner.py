@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -12,6 +13,7 @@ from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.warehouse_clean import _close_modal_until_gone, _run_exp_synthesis_dialog
 from agent.core.ocr_utils import parse_remaining_count, parse_ticket_count
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -27,10 +29,10 @@ EVENT_STAGE_CARDS: tuple[tuple[str, list[int], list[int]], ...] = (
 # BOSS 模式四个空间站（720x1280 实测：B_boss_mode_720x1280.png）
 # (显示名, OCR 容错正则, 兜底点击中心)
 BOSS_STATIONS: tuple[tuple[str, str, tuple[int, int]], ...] = (
-    ("天马座空间站", "天[马乌]座", (195, 840)),
-    ("天龙座空间站", "天龙座", (195, 420)),
-    ("白鸟座空间站", "白[鸟乌]座", (535, 580)),
-    ("仙女座空间站", "仙女座", (525, 980)),
+    ("天马座空间站", "天[马乌]座", (217, 894)),
+    ("天龙座空间站", "天龙座", (220, 466)),
+    ("白鸟座空间站", "[白日自][鸟乌]座", (565, 621)),
+    ("仙女座空间站", "仙女座", (555, 1034)),
 )
 
 
@@ -154,6 +156,12 @@ try:
             elif mode == "event_stages":
                 stages = [str(s) for s in param.get("stages", ["陨石陷阱", "激光迷宫", "导弹猎场"])]
                 self._run_event_stages(context, controller, stages)
+            elif mode=="boss_targets":
+                from agent.actions.boss_daily import configure_stations
+                return configure_stations(context,param.get("station_targets"))
+            elif mode in ("boss_mode", "boss_quote") and SESSION.run_id.startswith("daily_stamina_"):
+                from agent.actions.boss_daily import run_boss
+                return run_boss(context, param.get("station_targets"), resume=mode=="boss_quote")
             elif mode == "boss_mode":
                 self._run_boss_sweep(context, controller)
             else:
@@ -168,98 +176,86 @@ try:
             max_scroll_pages: int,
             claim_double: bool,
         ) -> None:
-            swept_actions = 0
-            scroll_pages = 0
-            empty_scrolls = 0
-            max_sweeps = 60
-
-            while swept_actions < max_sweeps:
-                # 先清掉可能残留的扫荡结算遮罩或满包弹窗
-                pre_status = self._dismiss_sweep_result_overlay(
-                    context,
-                    controller,
-                    claim_double=claim_double,
-                )
-                if pre_status == "no_stamina":
-                    SESSION.add_note(f"英雄材料扫荡因体力不足停止，已完成 {swept_actions} 次")
+            swept = pages = 0
+            previous_page = None
+            terminal = "incomplete"
+            reason = "达到本轮遍历上限"
+            while swept < 60 and not stop_requested():
+                status = self._dismiss_sweep_result_overlay(context, controller, claim_double=claim_double)
+                if status in ("no_stamina", "blocked"):
+                    reason = "体力不足" if status == "no_stamina" else "弹窗仍遮挡快速扫荡"
                     break
-
                 controller.post_screencap().wait()
                 image = controller.cached_image
-
-                # 扫描卡片列表右侧的「扫荡 20」黄色按钮（避开顶部标题与底部普通/英雄切换条）
+                title = _collect_ocr_boxes(context, image, "快速扫荡", [190, 75, 340, 105])
+                if not title:
+                    reason = "未能确认快速扫荡列表"
+                    break
                 buttons = _collect_ocr_boxes(context, image, "扫荡", [465, 340, 225, 740])
-                clicked_any = False
-
                 for bx, by, bw, bh, _ in buttons:
                     if by + bh > 1075:
                         continue
                     rem_roi = [460, max(280, by - 78), 235, 76]
-                    rem_texts, _ = ocr_region_texts(context, image, rem_roi)
-                    card = classify_sweep_card_text(" ".join(rem_texts))
+                    counts, _ = ocr_region_texts(context, image, rem_roi)
+                    card = classify_sweep_card_text(" ".join(counts))
                     if card.locked_or_unstarred or card.exhausted:
                         continue
                     if not is_orange_button_active_bgr(image, [bx, by, max(bw, 90), max(bh, 45)]):
                         continue
-
+                    if stop_requested():
+                        return
+                    row_roi = [55, max(260, by - 110), 400, 110]
+                    names, _ = ocr_region_texts(context, image, row_roi)
+                    row_stage = re.search(r"第\s*(\d+)\s*关", "".join(names))
                     controller.post_click(bx + bw // 2, by + bh // 2).wait()
                     time.sleep(1.1)
-                    status = self._dismiss_sweep_result_overlay(
-                        context,
-                        controller,
-                        claim_double=claim_double,
-                    )
-                    if status == "no_stamina":
-                        ev_img = capture_task_evidence_image(controller, "sweep_hero_and_levels", "no_stamina")
-                        msg = f"体力不足停止，本次实际扫荡 {swept_actions} 次"
-                        SESSION.add_note(f"英雄材料扫荡因{msg}")
-                        SESSION.update_task_evidence(
-                            "sweep_hero_and_levels",
-                            metrics={"英雄扫荡次数": swept_actions},
-                            status="completed" if swept_actions > 0 else "skipped",
-                            message=msg,
-                            evidence_image=ev_img,
-                        )
-                        _close_modal_until_gone(
-                            context, controller, "快速扫荡", [200, 80, 320, 85], (654, 140)
-                        )
-                        return
+                    status = self._dismiss_sweep_result_overlay(context, controller, claim_double=claim_double)
                     if status == "backpack_full":
-                        # 满包已当场经验合成清理，重扫当前卡片
-                        clicked_any = True
                         break
-                    swept_actions += 1
-                    empty_scrolls = 0
-                    clicked_any = True
+                    if status == "ok" and row_stage and card.remaining is not None:
+                        controller.post_screencap().wait()
+                        frame = controller.cached_image
+                        names, _ = ocr_region_texts(context, frame, row_roi)
+                        same_stage = re.search(r"第\s*(\d+)\s*关", "".join(names))
+                        updated, _ = ocr_region_texts(context, frame, rem_roi)
+                        left = parse_remaining_count(" ".join(updated))
+                        if same_stage and row_stage[1] == same_stage[1] and left == card.remaining - 1:
+                            status = "swept"
+                    if status == "swept":
+                        swept += 1
+                        SESSION.update_task_evidence("sweep_hero_and_levels", metrics={"英雄扫荡次数": swept})
+                        previous_page = None
+                        break
+                    reason = {"no_stamina": "体力不足", "blocked": "弹窗遮挡"}.get(status, "未确认扫荡结算")
                     break
-
-                if clicked_any:
+                else:
+                    rows, _ = ocr_region_texts(context, image, [50, 300, 414, 748])
+                    stages = tuple(re.findall(r"第\s*(\d+)\s*关", "".join(rows)))
+                    if not stages:
+                        reason = "关卡列表无法辨认"
+                        break
+                    if previous_page == stages:
+                        terminal = "completed" if swept else "skipped"
+                        reason = "列表已到底，可扫关卡已检查"
+                        break
+                    if pages >= max_scroll_pages:
+                        break
+                    previous_page = stages
+                    controller.post_swipe(360, 960, 360, 420, 480).wait()
+                    time.sleep(.7)
+                    pages += 1
                     continue
-
-                if scroll_pages >= max_scroll_pages or empty_scrolls >= 2:
+                if status not in ("swept", "backpack_full"):
                     break
-                controller.post_swipe(360, 960, 360, 420, 480).wait()
-                time.sleep(0.7)
-                scroll_pages += 1
-                empty_scrolls += 1
 
-            ev_img = capture_task_evidence_image(controller, "sweep_hero_and_levels", "list_done")
-            _close_modal_until_gone(
-                context, controller, "快速扫荡", [200, 80, 320, 85], (654, 140)
-            )
-            msg = (
-                f"实际扫荡 {swept_actions} 次"
-                if swept_actions > 0
-                else "列表已无可扫荡次数（全部次数用尽或未达三星）"
-            )
-            SESSION.add_note(f"英雄材料动态扫荡完成：{msg}")
+            message = f"英雄材料扫荡 {swept} 次；{reason}"
+            evidence = capture_task_evidence_image(controller, "sweep_hero_and_levels", "list_done")
             SESSION.update_task_evidence(
-                "sweep_hero_and_levels",
-                metrics={"英雄扫荡次数": swept_actions, "翻页次数": scroll_pages},
-                status="completed" if swept_actions > 0 else "skipped",
-                message=msg,
-                evidence_image=ev_img,
+                "sweep_hero_and_levels", status=terminal, message=message,
+                metrics={"英雄扫荡次数": swept, "翻页次数": pages}, evidence_image=evidence,
             )
+            if not stop_requested():
+                _close_modal_until_gone(context, controller, "快速扫荡", [200, 80, 320, 85], (654, 140))
 
         def _run_event_stages(
             self,
@@ -272,6 +268,8 @@ try:
             stop_all = False
 
             for name, status_roi, sweep_roi in EVENT_STAGE_CARDS:
+                if stop_requested():
+                    break
                 if requested and name not in requested:
                     continue
                 if stop_all:
@@ -279,6 +277,8 @@ try:
 
                 stage_sweeps = 0
                 for _ in range(6):
+                    if stop_requested():
+                        break
                     pre_status = self._dismiss_sweep_result_overlay(
                         context, controller, claim_double=False
                     )
@@ -398,6 +398,8 @@ try:
             swept_detail: list[str] = []
 
             for station_name, ocr_pattern, fallback_xy in BOSS_STATIONS:
+                if stop_requested():
+                    break
                 # 在空间站总览页复核门票数（ROI 严格避开「每日凌晨0点重置」）
                 controller.post_screencap().wait()
                 map_img = controller.cached_image
@@ -423,6 +425,8 @@ try:
                 step_direction = "left"
                 last_hdr = ""
                 for boss_idx in range(6):
+                    if stop_requested():
+                        break
                     if boss_idx > 0:
                         arrow_x = 35 if step_direction == "left" else 685
                         controller.post_click(arrow_x, 560).wait()
@@ -469,6 +473,8 @@ try:
 
                     stalled_tries = 0
                     for _ in range(5):
+                        if stop_requested():
+                            break
                         pre_status = self._dismiss_sweep_result_overlay(
                             context, controller, claim_double=False
                         )
@@ -577,6 +583,8 @@ try:
 
                 # 确保真正返回 BOSS 四站总览（看到「超限模式」按钮为止，先关任何残留弹窗蓝 X）
                 for _ in range(5):
+                    if stop_requested():
+                        break
                     controller.post_screencap().wait()
                     chk_img = controller.cached_image
                     if _collect_ocr_boxes(context, chk_img, "超限模式", [160, 1130, 400, 120]):
@@ -630,6 +638,8 @@ try:
             import re
 
             for _ in range(12):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 # 读取中间「扫荡 N 次」文字（实测 G3_boss_modal_720x1280.png: [240, 725, 240, 65]）
@@ -695,7 +705,10 @@ try:
             claim_double: bool,
         ) -> str:
             """清理扫荡后弹出的「扫荡完成 / 双倍奖励 / 恭喜获得 / 满包 / 体力不足」遮罩。"""
+            saw_reward = False
             for _ in range(7):
+                if stop_requested():
+                    return "blocked"
                 if cls._handle_backpack_full_if_present(context, controller):
                     return "backpack_full"
 
@@ -703,6 +716,16 @@ try:
                 image = controller.cached_image
 
                 # 检查体力不足弹窗
+                invite = _collect_ocr_boxes(context, image, "无尽限时小组赛|无尽争霸赛", [60, 200, 600, 170])
+                if invite:
+                    later = _collect_ocr_boxes(context, image, r"^稍\s*后\s*参\s*与$", [55, 1060, 310, 155])
+                    if not later:
+                        return "blocked"
+                    x, y, w, h, _ = later[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    time.sleep(.8)
+                    continue
+
                 no_stamina = context.run_recognition(
                     "Helper_OcrRegion",
                     image,
@@ -729,6 +752,7 @@ try:
                 if claim_double:
                     dbl = _collect_ocr_boxes(context, image, "双倍奖励|双倍", [200, 780, 320, 130])
                     if dbl:
+                        saw_reward = True
                         dx, dy, dw, dh, _ = dbl[0]
                         controller.post_click(dx + dw // 2, dy + dh // 2).wait()
                         time.sleep(1.1 if SESSION.config.vip_no_ads else 3.5)
@@ -776,13 +800,15 @@ try:
                     },
                 )
                 if overlay and getattr(overlay, "hit", False):
+                    receipt, _ = ocr_region_texts(context, image, [40, 220, 640, 780])
+                    saw_reward |= bool(re.search(r"扫.{0,3}完成|流完成|蒜完成|CONGRATULATIONS|增援特权|额外掉落", "".join(receipt)))
                     # (360, 1080) 处于底部空白暗区，既不会点到任何「扫荡」按钮也不会点到右上角 X
                     controller.post_click(360, 1080).wait()
                     time.sleep(1.0)
                     continue
 
-                return "ok"
-            return "ok"
+                return "swept" if saw_reward else "ok"
+            return "blocked"
 
 except ImportError:  # pragma: no cover
     LtSweepPlannerAction = None  # type: ignore[assignment]

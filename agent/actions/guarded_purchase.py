@@ -8,6 +8,7 @@ from typing import Any, Sequence
 from agent.core.ocr_utils import parse_remaining_count
 from agent.core.runtime_state import SESSION
 from agent.core.safety_guard import AssetSafetyGuard, OfferFrame
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import (
     keyword_matched_min_confidence,
     ocr_region_items,
@@ -100,6 +101,7 @@ def execute_guarded_purchase(
     poll_interval: float = 0.35,
     post_click_wait: float = 1.0,
     controller: Any = None,
+    max_revives: int | None = None,
 ) -> tuple[bool, int, str]:
     """执行单次带双帧护栏的扣钻点击。若提供 count_roi，则要求购买前剩余>0且购买后次数减少。"""
     ctrl = controller if controller is not None else context.tasker.controller
@@ -122,20 +124,28 @@ def execute_guarded_purchase(
         poll_interval=poll_interval,
         controller=ctrl,
     )
-    decision = guard.evaluate_purchase(
+    reservation, reason = guard.reserve_purchase(
         frames,
+        action_kind=action_kind,
         allowed_costs=allowed_costs,
         required_keywords=required_keywords,
         min_confidence=min_confidence,
+        max_revives=max_revives,
     )
-    if not decision.approved or decision.price is None:
-        return False, 0, decision.reason
+    if reservation is None:
+        return False, 0, reason
+    if stop_requested():
+        SESSION.resolve_spend(reservation, clicked=False)
+        return False, 0, "任务已停止"
 
-    ctrl.post_click(int(buy_target[0]), int(buy_target[1])).wait()
+    if not ctrl.post_click(int(buy_target[0]), int(buy_target[1])).wait().succeeded:
+        return False, 0, "扣钻触控未获确认，账本保留待核实记录"
     if post_click_wait > 0:
         time.sleep(post_click_wait)
 
     # 清理可能弹出的「恭喜获得 / 领取 / 确定」提示框，确保下一轮观测干净
+    if stop_requested():
+        return False, 0, "已发送扣钻触控，交接后须核对到账"
     ctrl.post_screencap().wait()
     post_img = ctrl.cached_image
     claim_detail = context.run_recognition(
@@ -149,7 +159,7 @@ def execute_guarded_purchase(
             }
         },
     )
-    if claim_detail and getattr(claim_detail, "hit", False) and getattr(claim_detail, "box", None):
+    if not stop_requested() and claim_detail and getattr(claim_detail, "hit", False) and getattr(claim_detail, "box", None):
         cx, cy, cw, ch = claim_detail.box
         ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
         time.sleep(0.6)
@@ -165,8 +175,8 @@ def execute_guarded_purchase(
                 f"点击后剩余次数未减少（before={before_remaining}, after={after_remaining}），已停止",
             )
 
-    SESSION.record_spend(action_kind, decision.price, reason="双帧精确确认通过")
-    return True, decision.price, "已确认并完成单次购买"
+    SESSION.resolve_spend(reservation, clicked=True)
+    return True, reservation.amount, "已确认并完成单次购买"
 
 
 try:
@@ -228,17 +238,21 @@ try:
                 logger.info("扣钻动作 %s 第 %d 次完成（-%d 钻）", action_kind, purchased, cost)
 
             if action_kind == "stamina":
+                remaining = None
+                if count_roi and not stop_requested():
+                    controller.post_screencap().wait()
+                    remaining = _read_remaining_count(context, controller.cached_image, count_roi)
                 stamina_status = (
                     "warning"
-                    if (purchased == 0 and stop_reason and "已为 0" not in stop_reason)
+                    if remaining != 0 and (stop_reason or purchased == max_purchases) and max_purchases > 0
                     else None
                 )
                 SESSION.update_task_evidence(
                     "daily_stamina_friends",
-                    metrics={"钻石买体次数": purchased, "买体耗钻": total_cost},
+                    metrics={"钻石买体次数": purchased, "买体耗钻": total_cost, "剩余可买次数": remaining},
                     status=stamina_status,
                     message=f"钻石买体 {purchased} 次（-{total_cost}钻）"
-                    + (f"｜{stop_reason}" if stop_reason and purchased == 0 else ""),
+                    + (f"｜{stop_reason}" if stop_reason else ""),
                 )
             elif action_kind == "team_donate":
                 SESSION.update_task_evidence(

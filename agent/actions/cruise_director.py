@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -12,9 +13,48 @@ from agent.actions.combat_pilot import PilotConfig, run_single_battle, try_pick_
 from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.sweep_planner import _collect_ocr_boxes
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
+
+
+def cruise_entry_prompt(text: str) -> tuple[str, str] | None:
+    if "是否强制挑战" in text or ("战力低于敌方" in text and "挑战" in text):
+        return "战力低于敌方", r"^确\s*认$"
+    if any(word in text for word in ("预设原晶失效", "失效原晶", "方案异常")):
+        return "预设原晶失效", r"^(继续战斗|继续出击|直接出击)$"
+    return None
+
+
+def confirm_cruise_entry(context, controller) -> str:
+    # Both prompts can appear on the same node, with different button heights.
+    previous = ""
+    attempts = 0
+    clear_frames = 0
+    for _ in range(14):
+        if stop_requested():
+            return "任务已停止"
+        controller.post_screencap().wait()
+        frame = controller.cached_image
+        words, _ = ocr_region_texts(context, frame, [50, 403, 625, 290])
+        prompt = cruise_entry_prompt(re.sub(r"\s+", "", "".join(words)))
+        if prompt is None:
+            clear_frames += 1
+            if clear_frames >= 3:
+                return ""
+        else:
+            clear_frames = 0
+            title, pattern = prompt
+            if title != previous:
+                previous, attempts = title, 0
+            hits = _collect_ocr_boxes(context, frame, pattern, [375, 620, 255, 222])
+            if hits and attempts < 3:
+                x, y, w, h, _ = hits[0]
+                controller.post_click(x + w // 2, y + h // 2).wait()
+                attempts += 1
+        time.sleep(.45)
+    return f"战前弹窗未通过：{previous or '页面未稳定'}"
 
 
 @dataclass(frozen=True)
@@ -147,17 +187,20 @@ try:
             strategy = str(param.get("strategy", "priority"))
             build_preset = str(param.get("build_preset", "hit_tank"))
             allow_40_revive = bool(param.get("allow_40_diamond_revive", False))
-            allowed_revive_costs = [int(c) for c in param.get("allowed_revive_costs", [40])]
+            allowed_revive_costs = [int(c) for c in param.get("allowed_revive_costs", [20, 40])]
             battle_timeout_s = float(param.get("battle_timeout_seconds", 600.0))
             poll_hz = float(param.get("poll_hz", 6.0))
 
             controller = context.tasker.controller
+            blocked = ""
             nodes_cleared = 0
             equations_total = 0
             pan_attempts = 0
             empty_scans = 0
 
             for _ in range(max_nodes * 4 + 10):
+                if stop_requested():
+                    break
                 if nodes_cleared >= max_nodes:
                     break
 
@@ -191,18 +234,9 @@ try:
                     controller.post_click(cx + cw // 2, cy + ch // 2).wait()
                     time.sleep(1.6)
 
-                    # 实测：部分账号会弹出「惊弦方案异常... 继续战斗 / 前往编辑」提示，优先点「继续战斗」
-                    controller.post_screencap().wait()
-                    cont_btn = _collect_ocr_boxes(
-                        context,
-                        controller.cached_image,
-                        "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^仍\\s*要\\s*挑\\s*战$|^确\\s*认$|^确\\s*定$",
-                        [40, 680, 640, 380],
-                    )
-                    if cont_btn:
-                        kx, ky, kw, kh, _ = cont_btn[0]
-                        controller.post_click(kx + kw // 2, ky + kh // 2).wait()
-                        time.sleep(1.6)
+                    blocked = confirm_cruise_entry(context, controller)
+                    if blocked:
+                        break
 
                     outcome = run_single_battle(
                         context,
@@ -221,21 +255,18 @@ try:
                     equations_total += outcome.equations_picked
                     pan_attempts = 0
 
-                    # 清理战后弹出的「选择增益方程」与奖励框（等待切图动画，最多轮询 8 次）
-                    equations_total += self._handle_post_node_popups(
-                        context,
-                        controller,
-                        strategy=strategy,
-                        build_preset=build_preset,
-                    )
-
-                    if not outcome.started:
-                        SESSION.add_note(f"巡航点击挑战后未检测到战斗 HUD（{outcome.note}），已停止")
+                    if not outcome.started or outcome.result not in ("victory", "settled"):
+                        if outcome.result == "defeat":
+                            blocked = "战斗失败，节点未攻克"
+                        else:
+                            blocked = f"节点未确认攻克：{outcome.result} {outcome.note}"
                         break
-                    if outcome.result == "defeat":
-                        SESSION.add_note(
-                            f"巡航战败安全退出（本次已通过 {nodes_cleared} 个节点，选方程 {equations_total} 次）"
-                        )
+                    post_eq = self._handle_post_node_popups(
+                        context, controller, strategy=strategy, build_preset=build_preset,
+                    )
+                    equations_total += post_eq
+                    if outcome.result != "victory" and post_eq == 0 and outcome.equations_picked == 0:
+                        blocked = "已结算，未读到节点胜利凭证"
                         break
 
                     nodes_cleared += 1
@@ -289,11 +320,13 @@ try:
             ev_img = capture_task_evidence_image(controller, "challenge_cruise", "map")
             self._exit_cruise(context, controller, strategy=strategy, build_preset=build_preset)
             msg = f"本次攻克 {nodes_cleared} 个节点，选择增益方程 {equations_total} 次"
+            if blocked:
+                msg += f"；{blocked}"
             SESSION.add_note(f"星域/深空巡航完成：{msg}")
             SESSION.update_task_evidence(
                 "challenge_cruise",
                 metrics={"攻克节点数": nodes_cleared, "选择方程次数": equations_total},
-                status="completed" if (nodes_cleared > 0 or equations_total > 0) else "skipped",
+                status="incomplete" if blocked else ("completed" if nodes_cleared > 0 else "skipped"),
                 message=msg,
                 evidence_image=ev_img,
             )
@@ -310,6 +343,8 @@ try:
             picked = 0
             clean_map_streak = 0
             for _ in range(10):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if try_pick_cruise_equation(
@@ -347,6 +382,8 @@ try:
             build_preset: str = "hit_tank",
         ) -> None:
             for _ in range(6):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if try_pick_cruise_equation(

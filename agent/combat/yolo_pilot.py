@@ -20,7 +20,6 @@ from agent.combat.yolo_detector import (
 )
 
 TELEMETRY_FILE = PROJECT_ROOT / "runtime" / "combat_telemetry.json"
-STOP_FLAG_FILE = PROJECT_ROOT / "runtime" / "combat_stop.flag"
 
 
 def _write_telemetry_snapshot(tel: CombatTelemetry) -> None:
@@ -31,7 +30,10 @@ def _write_telemetry_snapshot(tel: CombatTelemetry) -> None:
         tmp.replace(TELEMETRY_FILE)
     except Exception:
         pass
+from agent.core.combat_hud import battle_badge_visible_bgr
+from agent.core.revive import REVIVE_PRICES
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.combat_hud_reco import (
     DEFAULT_BOSS_BAR_ROI,
     DEFAULT_HUD_SCORE_ROI,
@@ -57,7 +59,7 @@ def run_yolo_battle(
     target_fps: float = 30.0,
     allow_free_revive: bool | None = None,
     allow_40_revive: bool = False,
-    allowed_revive_costs: Sequence[int] = (40,),
+    allowed_revive_costs: Sequence[int] = REVIVE_PRICES,
     handle_cruise_equations: bool = False,
     equation_strategy: str = "priority",
     equation_preset: str = "hit_tank",
@@ -96,16 +98,13 @@ def run_yolo_battle(
     tel.result = "running"
 
     start_ts = time.monotonic()
+    last_revive_probe = 0.0
     last_ocr_check_ts = 0.0
     last_tel_flush_ts = 0.0
     ocr_check_interval = 0.65  # OCR 低频解耦，避免拖慢 30+ FPS 避弹主环
     min_frame_dt = 1.0 / max(5.0, min(60.0, float(target_fps)))
 
-    try:
-        if STOP_FLAG_FILE.exists():
-            STOP_FLAG_FILE.unlink()
-    except Exception:
-        pass
+    tel.paid_revives_used = SESSION.paid_revives_used
     _write_telemetry_snapshot(tel)
 
     combat_started = False
@@ -119,7 +118,7 @@ def run_yolo_battle(
 
     try:
         while (time.monotonic() - start_ts) < battle_timeout_seconds:
-            if (stop_event is not None and stop_event.is_set()) or STOP_FLAG_FILE.exists():
+            if (stop_event is not None and stop_event.is_set()) or stop_requested():
                 tel.result = "cancelled"
                 tel.note = "收到外部停止信号"
                 return tel
@@ -138,7 +137,7 @@ def run_yolo_battle(
             if isinstance(image, np.ndarray) and image.shape[0] >= 200 and image.shape[1] >= 640:
                 hx, hy, hw, hh = DEFAULT_PLAYER_HP_ROI
                 hp_crop = image[hy : hy + hh, hx : hx + hw]
-                hp_bar_visible = detect_player_hp_bar_present_bgr(hp_crop)
+                hp_bar_visible = battle_badge_visible_bgr(image) and detect_player_hp_bar_present_bgr(hp_crop)
                 hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
                 bx, by, bw, bh = DEFAULT_BOSS_BAR_ROI
                 boss_active = detect_boss_bar_bgr(image[by : by + bh, bx : bx + bw])
@@ -146,6 +145,14 @@ def run_yolo_battle(
             tel.boss_active = boss_active
 
             # 高速路径：战斗已开始且顶部玩家血条清晰可见 -> 直接走 30+ FPS YOLO 识别与避弹！
+            # The background HUD can remain visible behind a modal.
+            if context is not None and combat_started and hp_bar_visible and loop_ts - last_revive_probe >= 3:
+                last_revive_probe = loop_ts
+                probe, _ = ocr_region_texts(context, image, [140, 525, 440, 65])
+                if "复活机会" in "".join(probe):
+                    hp_bar_visible = False
+                    last_ocr_check_ts = 0.0
+                    tel.extra["last_dialog"] = "复活机会"
             if combat_started and hp_bar_visible:
                 non_combat_streak = 0
                 lobby_confirm_streak = 0
@@ -264,7 +271,7 @@ def run_yolo_battle(
                     )
                     return tel
 
-            # 复活弹窗处理（优先 VIP/免费复活 -> 可选 40 钻护栏 -> 蓝 X 放弃）
+            # 复活弹窗优先免费，付费受价格与次数护栏保护。
             if combat_started and context is not None:
                 revive_res = handle_revive_popup_with_context(
                     context,
@@ -277,8 +284,14 @@ def run_yolo_battle(
                     allowed_revive_costs=allowed_revive_costs,
                 )
                 if revive_res != "none":
+                    tel.extra["last_revive_action"] = revive_res
+                if revive_res in ("pending", "unconfirmed"):
+                    tel.result = "awaiting_confirmation"
+                    tel.note = "复活操作后画面或扣钻待核实"
+                    return tel
+                if revive_res != "none":
                     if revive_res == "paid_revive":
-                        tel.paid_revives_used += 1
+                        tel.paid_revives_used = SESSION.paid_revives_used
                     if revive_res in ("free_revive", "paid_revive"):
                         planner.reset_life(time.monotonic())
                         tracker.reset()
@@ -378,6 +391,8 @@ def run_yolo_battle(
         return tel
     finally:
         drag.release_all()
+        if tel.result in ("victory", "defeat", "settled", "returned_lobby"):
+            SESSION.finish_battle()
         tel.active = False
         tel.elapsed_seconds = round(time.monotonic() - start_ts, 1)
         _write_telemetry_snapshot(tel)

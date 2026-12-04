@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Sequence
 
 import numpy as np
 
-from agent.actions.guarded_purchase import execute_guarded_purchase
+from agent.core.combat_hud import battle_badge_visible_bgr, has_defeat_message
+from agent.core.revive import REVIVE_PRICES, REVIVE_ROI, ReviveScreen, handle_revive
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
+from agent.mcp_observer import ocr_boxes
 from agent.recognitions.combat_hud_reco import (
     DEFAULT_BOSS_BAR_ROI,
     DEFAULT_HUD_SCORE_ROI,
@@ -29,8 +33,8 @@ from agent.recognitions.diamond_price_reco import ocr_region_texts
 logger = logging.getLogger(__name__)
 
 PilotCommandKind = Literal["none", "drop_start", "shield", "bomb", "move"]
-BattleResultKind = Literal["victory", "defeat", "settled", "returned_lobby", "never_started", "timeout"]
-ReviveOutcomeKind = Literal["free_revive", "paid_revive", "declined", "none"]
+BattleResultKind = Literal["victory", "defeat", "settled", "returned_lobby", "never_started", "timeout", "cancelled", "awaiting_confirmation"]
+ReviveOutcomeKind = Literal["free_revive", "paid_revive", "declined", "none", "pending", "unconfirmed"]
 
 
 @dataclass(frozen=True)
@@ -243,7 +247,7 @@ def try_pick_cruise_equation(
             "Helper_OcrRegion": {
                 "recognition": "OCR",
                 "expected": "^选\\s*择$|确认选择|^确\\s*定$|^确\\s*认$",
-                "roi": [40, 820, 640, 320],
+                "roi": [15, 790, 690, 380],
             }
         },
     )
@@ -251,6 +255,18 @@ def try_pick_cruise_equation(
         bx, by, bw, bh = confirm.box
         controller.post_click(bx + bw // 2, by + bh // 2).wait()
         time.sleep(0.9)
+    else:
+        # 部分版本点选单卡需二次点击确认
+        controller.post_screencap().wait()
+        still_hdr, _ = ocr_region_texts(context, controller.cached_image, [100, 215, 520, 115])
+        if any(tok in "".join(still_hdr) for tok in ("选择增益方程", "增益方程", "选择方程", "选择协议", "选择模块")):
+            controller.post_click(cx, cy).wait()
+            time.sleep(0.8)
+    controller.post_screencap().wait()
+    after_hdr, _ = ocr_region_texts(context, controller.cached_image, [100, 215, 520, 115])
+    if any(tok in "".join(after_hdr) for tok in ("选择增益方程", "增益方程", "选择方程", "选择协议", "选择模块")):
+        logger.warning("巡航方程点击卡位 %d 后界面仍停留在选择增益方程", choice.index)
+        return False
     logger.info("巡航方程已选择卡位 %d（%s）", choice.index, choice.reason)
     return True
 
@@ -264,84 +280,32 @@ def handle_revive_popup_with_context(
     allow_free_revive: bool = True,
     allow_40_revive: bool = False,
     paid_revives_used: int = 0,
-    allowed_revive_costs: Sequence[int] = (40,),
+    allowed_revive_costs: Sequence[int] = REVIVE_PRICES,
 ) -> ReviveOutcomeKind:
-    """统一处理战斗坠机复活弹窗：优先 VIP/免费复活 -> 可选双帧护栏 40 钻复活 -> 蓝 X 放弃。"""
-    import re
-    from agent.actions.sweep_planner import _collect_ocr_boxes
+    def read(frame: Any) -> ReviveScreen:
+        recognition = context.run_recognition(
+            "Helper_OcrRegion", frame,
+            pipeline_override={"Helper_OcrRegion": {"recognition": "OCR", "roi": REVIVE_ROI}},
+        )
+        x, y, width, height = DEFAULT_PLAYER_HP_ROI
+        hud = battle_badge_visible_bgr(frame) and detect_player_hp_bar_present_bgr(
+            frame[y:y + height, x:x + width]
+        )
+        return ReviveScreen(ocr_boxes(recognition), hud)
 
-    revive_hit = context.run_recognition(
-        "Helper_OcrRegion",
-        image,
-        pipeline_override={
-            "Helper_OcrRegion": {
-                "recognition": "OCR",
-                "expected": "复活",
-                "roi": [120, 440, 480, 440],
-            }
-        },
+    def capture() -> ReviveScreen:
+        ctrl.post_screencap().wait()
+        return read(ctrl.cached_image)
+
+    result = handle_revive(
+        SESSION, read(image), capture, lambda point: bool(ctrl.post_click(*point).wait().succeeded),
+        action_kind=f"{mode}_revive", stopped=stop_requested,
+        allow_free=allow_free_revive, allow_paid=allow_40_revive,
+        allowed_prices=allowed_revive_costs, paid_revives_used=paid_revives_used,
     )
-    if not (revive_hit and getattr(revive_hit, "hit", False)):
-        return "none"
-
-    if allow_free_revive:
-        free_btns = _collect_ocr_boxes(
-            context,
-            image,
-            "免费复活|免广告|观看广告|看广告|^免费$",
-            [100, 540, 520, 340],
-        )
-        for bx, by, bw, bh, btxt in free_btns:
-            if re.search(r"\d", btxt) or any(k in btxt for k in ("钻石", "购买", "充值")):
-                continue
-            ctrl.post_click(bx + bw // 2, by + bh // 2).wait()
-            time.sleep(1.5)
-            SESSION.add_note(f"战斗触发 VIP/免费复活 ({mode})：{btxt}")
-            logger.info("战斗触发 VIP/免费复活 (%s)：%s", mode, btxt)
-            return "free_revive"
-
-    if allow_40_revive and paid_revives_used < 1:
-        ok, _, reason = execute_guarded_purchase(
-            context,
-            action_kind=f"{mode}_revive",
-            allowed_costs=allowed_revive_costs,
-            required_keywords=["复活"],
-            context_roi=[120, 440, 480, 440],
-            price_roi=[210, 585, 300, 145],
-            buy_target=[360, 658],
-            controller=ctrl,
-        )
-        if ok:
-            return "paid_revive"
-        SESSION.add_note(f"战斗复活护栏拦截：{reason}")
-
-    close_btn = context.run_recognition(
-        "Helper_OcrRegion",
-        image,
-        pipeline_override={
-            "Helper_OcrRegion": {
-                "recognition": "OCR",
-                "expected": "放弃|取消|不复活",
-                "roi": [80, 660, 560, 320],
-            }
-        },
-    )
-    if close_btn and getattr(close_btn, "hit", False) and getattr(close_btn, "box", None):
-        cx, cy, cw, ch = close_btn.box
-        ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
-    else:
-        close_x = context.run_recognition(
-            "Popup_CloseX",
-            image,
-            pipeline_override={"Popup_CloseX": {"roi": [520, 460, 185, 190]}},
-        )
-        if close_x and getattr(close_x, "hit", False) and getattr(close_x, "box", None):
-            cx, cy, cw, ch = close_x.box
-            ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
-        else:
-            ctrl.post_click(614, 558).wait()
-    time.sleep(1.0)
-    return "declined"
+    if result.kind != "none":
+        SESSION.add_note(f"战斗复活 ({mode}) {result.kind} {result.price or ''} {result.reason}".strip())
+    return result.kind
 
 
 def _detect_and_handle_settlement(
@@ -353,7 +317,7 @@ def _detect_and_handle_settlement(
     player_hp_bar_visible: bool = False,
 ) -> BattleResultKind | None:
     # 未确认进入战斗前，禁止用宽松词条（「成功/通关」等）误把超限关卡页的「挑战成功」徽章当结算！
-    if not combat_started:
+    if not combat_started or stop_requested():
         return None
     # 战斗血条仍然清晰可见时，严禁把满屏弹幕/特效噪点误识成「失败/胜利/继续」提前中断活着的战斗！
     if player_hp_bar_visible:
@@ -362,39 +326,47 @@ def _detect_and_handle_settlement(
     banner_texts, _ = ocr_region_texts(context, image, [80, 180, 560, 460])
     banner = "".join(banner_texts)
     result_kind: BattleResultKind | None = None
-    if any(k in banner for k in ("战斗胜利", "挑战成功", "VICTORY")):
+    if any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "VICTORY")):
         result_kind = "victory"
-    elif any(k in banner for k in ("战斗失败", "挑战失败", "DEFEAT", "挑战结束")):
+    elif has_defeat_message(banner):
         result_kind = "defeat"
-    elif any(k in banner for k in ("本次得分", "战斗结算", "竞赛结果", "挑战用时")):
+    elif any(k in banner for k in ("本次得分", "战斗结算", "竞赛结果", "挑战用时", "挑战结束")):
         result_kind = "settled"
 
-    # 战斗已经开始且顶部血条消失后，检查底部结算按钮（注意排除大厅右下角 x>520 的「返回」按钮）
+    # 战斗已经开始且顶部血条消失后，检查底部结算按钮（注意排除大厅右下角 x>520 的「返回」按钮及左侧「放弃本局」）
     btn_detail = context.run_recognition(
         "Helper_OcrRegion",
         image,
         pipeline_override={
             "Helper_OcrRegion": {
                 "recognition": "OCR",
-                "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|领取奖励|^领\\s*取$|返回大厅|点击屏幕继续|点击继续",
+                "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回大厅|点击屏幕继续|点击继续",
                 "roi": [100, 660, 560, 560],
             }
         },
     )
-    if result_kind is not None:
-        if btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None):
-            x, y, w, h = btn_detail.box
-            controller.post_click(x + w // 2, y + h // 2).wait()
-        else:
-            controller.post_click(360, 1120).wait()
-        time.sleep(1.0)
-        return result_kind
-
-    if combat_started and btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None):
-        x, y, w, h = btn_detail.box
-        controller.post_click(x + w // 2, y + h // 2).wait()
-        time.sleep(1.0)
-        return "settled"
+    if not (btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None)):
+        return None
+    lower_text = "".join(getattr(item, "text", "") for item in (getattr(btn_detail, "all_results", None) or ()))
+    if has_defeat_message(lower_text):
+        result_kind = "defeat"
+    x, y, w, h = btn_detail.box
+    controller.post_click(x + w // 2, y + h // 2).wait()
+    for _ in range(4):
+        if stop_requested():
+            return "cancelled"
+        time.sleep(.45)
+        controller.post_screencap().wait()
+        frame = controller.cached_image
+        after, _ = ocr_region_texts(context, frame, [80, 180, 560, 460])
+        after_merged = "".join(after)
+        if any(k in after_merged for k in ("选择增益方程", "增益方程", "选择方程")):
+            return "victory"
+        buttons, _ = ocr_region_texts(context, frame, [max(0, x-12), max(0, y-10), w+24, h+20])
+        still_button = any(re.fullmatch(r"继续|确定|确认|确定结算|领取奖励|领取|返回大厅|点击屏幕继续|点击继续", t.replace(" ", "")) for t in buttons)
+        if after and not still_button and not any(k in after_merged for k in ("本次得分", "战斗结算", "竞赛结果")):
+            return result_kind or "settled"
+    SESSION.add_note("战后按钮已点击，仍待确认离开结算页")
 
     return None
 
@@ -410,7 +382,7 @@ def run_single_battle(
     cfg: PilotConfig | None = None,
     allow_free_revive: bool | None = None,
     allow_40_revive: bool = False,
-    allowed_revive_costs: Sequence[int] = (40,),
+    allowed_revive_costs: Sequence[int] = REVIVE_PRICES,
     handle_cruise_equations: bool = False,
     equation_strategy: str = "priority",
     equation_preset: str = "hit_tank",
@@ -464,11 +436,12 @@ def run_single_battle(
             "returned_lobby": "returned_lobby",
             "never_started": "never_started",
             "timeout": "timeout",
-            "cancelled": "timeout",
+            "cancelled": "cancelled",
+            "awaiting_confirmation": "awaiting_confirmation",
         }
         return BattleOutcome(
-            started=tel.result != "never_started",
-            result=res_map.get(tel.result, "settled"),
+            started=tel.result not in ("never_started", "cancelled"),
+            result=res_map.get(tel.result, "awaiting_confirmation"),
             elapsed_seconds=tel.elapsed_seconds,
             paid_revives_used=tel.paid_revives_used,
             equations_picked=tel.equations_picked,
@@ -480,13 +453,21 @@ def run_single_battle(
 
     start_ts = time.monotonic()
     combat_started = False
-    paid_revives_used = 0
+    paid_revives_used = SESSION.paid_revives_used
     equations_picked = 0
     non_combat_streak = 0
     lobby_confirm_streak = 0
     interval = 1.0 / max(1.0, min(15.0, poll_hz))
 
     while (time.monotonic() - start_ts) < battle_timeout_seconds:
+        if stop_requested():
+            return BattleOutcome(
+                started=combat_started,
+                result="cancelled",
+                elapsed_seconds=time.monotonic() - start_ts,
+                paid_revives_used=paid_revives_used,
+                equations_picked=equations_picked,
+            )
         loop_ts = time.monotonic()
         ctrl.post_screencap().wait()
         image = ctrl.cached_image
@@ -498,7 +479,7 @@ def run_single_battle(
         if isinstance(image, np.ndarray) and image.shape[0] >= 200 and image.shape[1] >= 640:
             hx, hy, hw, hh = DEFAULT_PLAYER_HP_ROI
             hp_crop = image[hy : hy + hh, hx : hx + hw]
-            hp_bar_visible = detect_player_hp_bar_present_bgr(hp_crop)
+            hp_bar_visible = battle_badge_visible_bgr(image) and detect_player_hp_bar_present_bgr(hp_crop)
             hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
             bx, by, bw, bh = DEFAULT_BOSS_BAR_ROI
             boss_active = detect_boss_bar_bgr(image[by : by + bh, bx : bx + bw])
@@ -524,6 +505,7 @@ def run_single_battle(
             player_hp_bar_visible=hp_bar_visible,
         )
         if settle_res is not None:
+            SESSION.finish_battle()
             elapsed = time.monotonic() - start_ts
             SESSION.add_note(f"战斗辅助 ({mode}) 结束：{settle_res}（耗时 {elapsed:.1f}s）")
             return BattleOutcome(
@@ -534,7 +516,7 @@ def run_single_battle(
                 equations_picked=equations_picked,
             )
 
-        # 3) 检查坠机复活弹窗（优先 VIP 免广告/免费复活 -> 可选 40 钻复活 -> 蓝 X 放弃）
+        # 3) 复活弹窗优先免费，付费受价格与次数护栏保护。
         if combat_started:
             revive_res = handle_revive_popup_with_context(
                 context,
@@ -546,9 +528,12 @@ def run_single_battle(
                 paid_revives_used=paid_revives_used,
                 allowed_revive_costs=allowed_revive_costs,
             )
+            if revive_res in ("pending", "unconfirmed"):
+                return BattleOutcome(True, "awaiting_confirmation", time.monotonic() - start_ts,
+                                     paid_revives_used=SESSION.paid_revives_used, note="复活扣钻待核实")
             if revive_res != "none":
                 if revive_res == "paid_revive":
-                    paid_revives_used += 1
+                    paid_revives_used = SESSION.paid_revives_used
                 if revive_res in ("free_revive", "paid_revive"):
                     engine.reset_life(time.monotonic())
                 continue
@@ -570,6 +555,7 @@ def run_single_battle(
         if phase == "lobby":
             lobby_confirm_streak += 1
             if combat_started and lobby_confirm_streak >= 2:
+                SESSION.finish_battle()
                 elapsed = time.monotonic() - start_ts
                 SESSION.add_note(f"战斗辅助 ({mode}) 检测到已返回大厅，正常结束（{elapsed:.1f}s）")
                 return BattleOutcome(
@@ -778,7 +764,7 @@ try:
             poll_hz = max(1.0, min(15.0, float(param.get("poll_hz", 5.0))))
             allow_40_revive = bool(param.get("allow_40_diamond_revive", False))
             allowed_revive_costs: Sequence[int] = [
-                int(c) for c in param.get("allowed_revive_costs", [40])
+                int(c) for c in param.get("allowed_revive_costs", REVIVE_PRICES)
             ]
             use_yolo_raw = param.get("use_yolo", None)
             use_yolo = None if use_yolo_raw is None else bool(use_yolo_raw)

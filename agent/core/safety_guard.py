@@ -5,6 +5,7 @@ from typing import Optional, Sequence
 
 from agent.core.ocr_utils import contains_all_keywords, extract_single_exact_price
 from agent.core.runtime_state import RuntimeSession
+from agent.core.spend_ledger import SpendRecord
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,31 @@ class AssetSafetyGuard:
             price=confirmed_price,
             reason="连续两帧语义、价格与预算校验全部通过",
         )
+
+    def reserve_purchase(
+        self,
+        frames: Sequence[OfferFrame],
+        *,
+        action_kind: str,
+        allowed_costs: Sequence[int],
+        required_keywords: Sequence[str],
+        min_confidence: float = 0.90,
+        max_revives: int | None = None,
+    ) -> tuple[SpendRecord | None, str]:
+        decision = self.evaluate_purchase(
+            frames,
+            allowed_costs=allowed_costs,
+            required_keywords=required_keywords,
+            min_confidence=min_confidence,
+        )
+        if not decision.approved or decision.price is None:
+            return None, decision.reason
+        try:
+            return self.session.reserve_spend(
+                action_kind, decision.price, decision.reason, max_revives=max_revives
+            ), decision.reason
+        except RuntimeError as exc:
+            return None, str(exc)
 
     @staticmethod
     def is_wreck_sale_allowed(

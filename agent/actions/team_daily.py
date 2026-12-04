@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -15,9 +16,15 @@ from agent.actions.sweep_planner import (
 )
 from agent.core.ocr_utils import parse_remaining_count
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
+
+
+def expedition_sweep_cost_ok(texts: list[str]) -> bool:
+    amounts = [int(m[1]) for t in texts if (m := re.search(r"[×xX]\s*(\d+)", t))]
+    return len(amounts) == 2 and amounts[0] == 5 and amounts[1] >= amounts[0]
 
 
 def _click_ocr(context: Any, controller: Any, expected: str, roi: list[int], wait_s: float = 0.9) -> bool:
@@ -34,6 +41,8 @@ def _click_ocr(context: Any, controller: Any, expected: str, roi: list[int], wai
 
 def _dismiss_team_popups(context: Any, controller: Any, max_steps: int = 5) -> None:
     for _ in range(max_steps):
+        if stop_requested():
+            break
         if LtSweepPlannerAction is not None:
             if LtSweepPlannerAction._handle_backpack_full_if_present(context, controller):
                 continue
@@ -47,14 +56,14 @@ def _dismiss_team_popups(context: Any, controller: Any, max_steps: int = 5) -> N
         if _click_ocr(
             context,
             controller,
-            "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|我知道了|知道了",
-            [120, 620, 480, 560],
+            "^领\\s*取$|^确\\s*定$|^确\\s*认$|确定结算|^继\\s*续$|我知道了|知道了",
+            [120, 620, 540, 620],
             wait_s=0.8,
         ):
             continue
         controller.post_screencap().wait()
         mid, _ = ocr_region_texts(context, controller.cached_image, [80, 220, 560, 480])
-        if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "扫荡完成", "CONGRATULATIONS")):
+        if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "扫荡完成", "扫蒜完成", "力蒜完成", "CONGRATULATIONS")):
             controller.post_click(360, 1080).wait()
             time.sleep(0.8)
             continue
@@ -83,7 +92,7 @@ try:
             page_texts, _ = ocr_region_texts(context, controller.cached_image, [20, 200, 680, 920])
             merged_page = "".join(page_texts)
 
-            if any(k in merged_page for k in ("创建战队", "加入战队", "申请加入")) and "捐献" not in merged_page:
+            if any(k in merged_page for k in ("战队列表", "直接加入", "快速加入", "创建战队", "加入战队", "申请加入")) and "捐献" not in merged_page:
                 msg = "当前账号未加入战队，已安全跳过"
                 SESSION.add_note(f"战队日常：{msg}")
                 SESSION.update_task_evidence("team_daily", status="skipped", message=msg)
@@ -112,6 +121,8 @@ try:
                         allow_boss_battle=allow_boss_battle,
                         boss_timeout_s=boss_timeout_s,
                     )
+                else:
+                    SESSION.update_task_evidence("team_daily", status="incomplete", message="未确认征讨入口")
 
             ev_img = capture_task_evidence_image(controller, "team_daily", "done")
             total_ops = coin_donates + diamond_donates + boss_sweeps + boss_battles
@@ -119,7 +130,14 @@ try:
                 f"金币捐献 {coin_donates} 次，钻石捐献 {diamond_donates} 次，"
                 f"BOSS征讨扫荡 {boss_sweeps} 次，出击 {boss_battles} 场"
             )
-            SESSION.add_note(f"战队日常完成：{msg}")
+            prior = SESSION.task_results.get("team_daily")
+            if prior and prior.metrics.get("征讨跳过原因"):
+                msg += "；" + str(prior.metrics["征讨跳过原因"])
+            SESSION.add_note(f"战队日常：{msg}")
+            status = "completed" if total_ops > 0 else "skipped"
+            if prior and prior.status == "incomplete":
+                status = "incomplete"
+                msg += "；征讨剩余次数未清或未核实"
             SESSION.update_task_evidence(
                 "team_daily",
                 metrics={
@@ -128,8 +146,8 @@ try:
                     "征讨扫荡": boss_sweeps,
                     "征讨出击": boss_battles,
                 },
-                status="completed" if total_ops > 0 else "skipped",
-                message=msg if total_ops > 0 else f"今日战队次数均已清完｜{msg}",
+                status=status,
+                message=msg,
                 evidence_image=ev_img,
             )
             return True
@@ -150,6 +168,8 @@ try:
             # 左卡金币 2000 按钮 [75,895,245,78] 中心 (195, 934)，「今日剩余次数:3/3」[55,990,280,50]
             # 右卡钻石 50 按钮 [405,895,240,78] 中心 (525, 934)，「今日剩余次数:3/3」[395,990,260,50]
             for _ in range(coin_donate_max):
+                if stop_requested():
+                    break
                 _dismiss_team_popups(context, controller, max_steps=3)
                 controller.post_screencap().wait()
                 img = controller.cached_image
@@ -172,6 +192,8 @@ try:
                 coin_done += 1
 
             for _ in range(diamond_donate_max):
+                if stop_requested():
+                    break
                 _dismiss_team_popups(context, controller, max_steps=3)
                 ok, _, reason = execute_guarded_purchase(
                     context,
@@ -192,6 +214,8 @@ try:
 
             # 关闭战队捐献弹窗（白 X 在 (660, 236)）
             for _ in range(4):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 hdr, _ = ocr_region_texts(context, controller.cached_image, [180, 180, 360, 90])
                 if "战队捐献" not in "".join(hdr):
@@ -216,43 +240,102 @@ try:
             _dismiss_team_popups(context, controller, max_steps=4)
 
             for _ in range(4):
+                if stop_requested():
+                    break
                 _dismiss_team_popups(context, controller, max_steps=4)
                 controller.post_screencap().wait()
                 img = controller.cached_image
 
-                cnt_texts, _ = ocr_region_texts(context, img, [160, 1085, 400, 65])
-                rem = parse_remaining_count(" ".join(cnt_texts))
-                if rem is not None and rem <= 0:
-                    break
+                # 兼容新版「快速扫荡」弹窗在扫完 1 次点掉结果后仍停留在弹窗内的场景
+                quick_hdr_hits = _collect_ocr_boxes(context, img, "快速扫荡", [230, 285, 260, 75])
+                in_quick_modal = any("快速扫荡" in h[4] for h in quick_hdr_hits)
 
-                # 读取左下角「今日伤害」数值（team_daily_done_214737.jpg: [75, 960, 185, 115]）：
-                # 若今日伤害为 0，必须先「出击」打 1 场建立最高伤害记录，绝不点 0 伤害扫荡！
-                dmg_texts, _ = ocr_region_texts(context, img, [75, 960, 185, 115])
-                from agent.core.ocr_utils import extract_integers
+                if in_quick_modal:
+                    cnt_texts, _ = ocr_region_texts(context, img, [180, 705, 360, 65])
+                    rem = parse_remaining_count(" ".join(cnt_texts))
+                    if rem is not None and rem <= 0:
+                        controller.post_click(654, 319).wait()
+                        time.sleep(0.6)
+                        break
+                    dialog = img
+                else:
+                    cnt_texts, _ = ocr_region_texts(context, img, [160, 1085, 400, 65])
+                    rem = parse_remaining_count(" ".join(cnt_texts))
+                    if rem is not None and rem <= 0:
+                        break
 
-                dmg_nums = extract_integers(" ".join(dmg_texts))
-                today_damage = max(dmg_nums) if dmg_nums else 0
+                    # 读取左下角「今日伤害」数值（team_daily_done_214737.jpg: [75, 960, 185, 115]）：
+                    # 若今日伤害为 0，必须先「出击」打 1 场建立最高伤害记录，绝不点 0 伤害扫荡！
+                    dmg_texts, _ = ocr_region_texts(context, img, [75, 960, 185, 115])
+                    from agent.core.ocr_utils import extract_integers
 
-                # 仅当今日已有伤害记录（>0）时，才使用右侧橙色「扫荡」按钮 [570, 1060, 140, 75]
-                sweep_roi = [570, 1060, 140, 75]
-                sweep_hits = _collect_ocr_boxes(context, img, "扫\\s*荡", sweep_roi)
-                if today_damage > 0 and sweep_hits and is_orange_button_active_bgr(img, sweep_roi):
-                    sx, sy, sw, sh, _ = sweep_hits[0]
-                    controller.post_click(sx + sw // 2, sy + sh // 2).wait()
-                    time.sleep(1.3)
-                    # 点「是否根据今日最高伤害记录进行扫荡？」的「确认」
-                    _click_ocr(context, controller, "^确\\s*认$|^确\\s*定$", [340, 640, 320, 220], wait_s=1.2)
-                    _dismiss_team_popups(context, controller, max_steps=5)
-                    controller.post_screencap().wait()
-                    after_cnt, _ = ocr_region_texts(context, controller.cached_image, [160, 1085, 400, 65])
-                    after_rem = parse_remaining_count(" ".join(after_cnt))
-                    if rem is not None and after_rem is not None and after_rem < rem:
-                        sweeps += 1
-                        continue
-                    # 若扫荡弹窗仍未关闭，点取消再走实战
-                    _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 220], wait_s=0.8)
+                    dmg_nums = extract_integers(" ".join(dmg_texts))
+                    today_damage = max(dmg_nums) if dmg_nums else 0
 
-                if not allow_boss_battle:
+                    # 仅当今日已有伤害记录（>0）时，才使用右侧橙色「扫荡」按钮 [570, 1060, 140, 75]
+                    sweep_roi = [570, 1060, 140, 75]
+                    sweep_hits = _collect_ocr_boxes(context, img, "扫\\s*荡", sweep_roi)
+                    if not ((today_damage > 0 or battles > 0) and sweep_hits and is_orange_button_active_bgr(img, sweep_roi)):
+                        dialog = None
+                    else:
+                        sx, sy, sw, sh, _ = sweep_hits[0]
+                        controller.post_click(sx + sw // 2, sy + sh // 2).wait()
+                        time.sleep(1.3)
+                        controller.post_screencap().wait()
+                        dialog = controller.cached_image
+
+                if dialog is not None:
+                    quick_dialog_hits = _collect_ocr_boxes(context, dialog, "快速扫荡", [230, 285, 260, 75])
+                    is_quick_dialog = in_quick_modal or any("快速扫荡" in h[4] for h in quick_dialog_hits)
+                    if is_quick_dialog:
+                        text, _ = ocr_region_texts(context, dialog, [60, 290, 600, 480])
+                        offer = "".join(text).replace(" ", "")
+                        button = _collect_ocr_boxes(context, dialog, r"^扫\s*荡(?:\s*[×xX]\s*\d+)?$", [220, 775, 280, 95])
+                        cost_boxes = _collect_ocr_boxes(context, dialog, r"[×xX]\s*\d+", [220, 775, 280, 145])
+                    else:
+                        text, _ = ocr_region_texts(context, dialog, [100, 520, 520, 157])
+                        offer = "".join(text).replace(" ", "")
+                        button = _collect_ocr_boxes(context, dialog, r"^扫\s*荡(?:\s*[×xX]\s*\d+)?$", [391, 688, 197, 82])
+                        cost_boxes = _collect_ocr_boxes(context, dialog, r"[×xX]\s*\d+", [385, 688, 215, 124])
+                    cost = [hit[4] for hit in cost_boxes]
+                    valid_offer = any(k in offer for k in ("最高伤害记录", "最高单次伤害", "最高单次出击伤害"))
+                    if (not valid_offer or not button
+                            or not expedition_sweep_cost_ok(cost)
+                            or any(k in offer + "".join(cost) for k in ("钻石", "购买", "充值"))):
+                        SESSION.add_note("征讨扫荡按钮或扫荡券消耗未核实，保留剩余挑战次数")
+                        if is_quick_dialog:
+                            controller.post_click(654, 319).wait()
+                            time.sleep(0.5)
+                        break
+                    x, y, w, h, _ = button[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                    for _ in range(5):
+                        time.sleep(.75)
+                        _dismiss_team_popups(context, controller, max_steps=2)
+                        controller.post_screencap().wait()
+                        cur_img = controller.cached_image
+                        count_roi = [180, 705, 360, 65] if is_quick_dialog else [160, 1085, 400, 65]
+                        count, _ = ocr_region_texts(context, cur_img, count_roi)
+                        after = parse_remaining_count(" ".join(count))
+                        if after is None and is_quick_dialog:
+                            count_bg, _ = ocr_region_texts(context, cur_img, [160, 1085, 400, 65])
+                            after = parse_remaining_count(" ".join(count_bg))
+                        if rem is not None and after is not None and after < rem:
+                            sweeps += rem - after
+                            SESSION.update_task_evidence("team_daily", metrics={"征讨扫荡": sweeps, "征讨剩余": after})
+                            if after <= 0 and is_quick_dialog:
+                                controller.post_click(654, 319).wait()
+                                time.sleep(0.5)
+                            break
+                    else:
+                        SESSION.add_note("征讨扫荡后剩余次数未减少，停止本轮征讨")
+                        if is_quick_dialog:
+                            controller.post_click(654, 319).wait()
+                            time.sleep(0.5)
+                        break
+                    continue
+
+                if battles or today_damage > 0 or rem != 3 or not dmg_nums or not allow_boss_battle:
                     break
 
                 sortie_roi = [210, 1125, 300, 85]
@@ -264,6 +347,18 @@ try:
                 time.sleep(1.8)
                 # 兼容「继续战斗 / 确定」战前提示（含未装备战术武装提示）
                 for _ in range(2):
+                    if stop_requested():
+                        break
+                    controller.post_screencap().wait()
+                    prompt, _ = ocr_region_texts(context, controller.cached_image, [74, 495, 570, 165])
+                    if re.search(r"加入战队次日可参与(?:BOSS)?征讨", "".join(prompt), re.IGNORECASE):
+                        reason = "加入战队次日可参与BOSS征讨"
+                        SESSION.update_task_evidence(
+                            "team_daily", metrics={"征讨剩余": rem, "征讨跳过原因": reason},
+                        )
+                        _click_ocr(context, controller, r"^确\s*认$", [260, 680, 200, 115])
+                        _click_ocr(context, controller, r"返\s*回", [540, 1170, 180, 110])
+                        return sweeps, battles
                     if _click_ocr(context, controller, "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^确\\s*认$|^确\\s*定$|^出\\s*击$", [80, 680, 560, 380], wait_s=1.5):
                         continue
                     break
@@ -276,15 +371,25 @@ try:
                     wait_combat_start_seconds=22.0,
                     poll_hz=5.0,
                     cfg=PilotConfig(),
-                    allow_40_revive=False,
+                    allow_40_revive=True,
                 )
                 _dismiss_team_popups(context, controller, max_steps=6)
                 if not outcome.started:
                     break
                 battles += 1
+                SESSION.update_task_evidence("team_daily", metrics={"征讨出击": battles})
 
             # 尝试点击 3 个当日伤害里程碑奖励（15M / 30M / 50M）
+            controller.post_screencap().wait()
+            counts, _ = ocr_region_texts(context, controller.cached_image, [160, 1085, 400, 65])
+            remaining = parse_remaining_count(" ".join(counts))
+            SESSION.update_task_evidence(
+                "team_daily", status="incomplete" if remaining != 0 else None,
+                metrics={"征讨剩余": remaining},
+            )
             for chest_xy in ((312, 1020), (455, 1020), (596, 1020)):
+                if stop_requested():
+                    break
                 controller.post_click(chest_xy[0], chest_xy[1]).wait()
                 time.sleep(0.7)
                 _dismiss_team_popups(context, controller, max_steps=2)

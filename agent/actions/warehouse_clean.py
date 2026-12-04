@@ -7,6 +7,7 @@ from typing import Any
 
 from agent.actions.session_reporter import capture_task_evidence_image
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.core.safety_guard import AssetSafetyGuard
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ def _ocr_present(context: Any, controller: Any, expected: str, roi: list[int]) -
 
 def _dismiss_reward_popups(context: Any, controller: Any, max_clicks: int = 5) -> None:
     for _ in range(max_clicks):
+        if stop_requested():
+            break
         if _ocr_click(context, controller, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|知道了", [120, 640, 480, 560], wait_s=0.9):
             continue
         if _ocr_present(context, controller, "恭喜获得|获得物品|合成成功", [120, 160, 480, 280]):
@@ -72,6 +75,8 @@ def _close_modal_until_gone(
     max_tries: int = 3,
 ) -> None:
     for _ in range(max_tries):
+        if stop_requested():
+            break
         if not _ocr_present(context, controller, title_pattern, title_roi):
             return
         controller.post_click(close_xy[0], close_xy[1]).wait()
@@ -88,6 +93,8 @@ def _run_exp_synthesis_dialog(context: Any, controller: Any) -> int:
     ):
         _ocr_click(context, controller, tab_name, tab_roi, wait_s=0.7)
         for _ in range(3):
+            if stop_requested():
+                break
             if not _ocr_click(context, controller, "^合成$", [400, 1030, 260, 105], wait_s=1.5):
                 break
             synthesized += 1
@@ -115,6 +122,8 @@ def _run_equip_auto_synthesis(context: Any, controller: Any) -> int:
                 rounds += 1
                 # 自动合成会持续多秒直到获得 S 装或材料不足，动态等待并清理结束提示
                 for _ in range(12):
+                    if stop_requested():
+                        break
                     time.sleep(1.5)
                     if _ocr_click(context, controller, "确\\s*认|确\\s*定|领取|继续|知道了", [120, 660, 520, 480], wait_s=0.8):
                         continue

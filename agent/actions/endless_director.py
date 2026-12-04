@@ -19,6 +19,7 @@ from agent.actions.sweep_planner import (
 )
 from agent.core.ocr_utils import extract_integers
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,8 @@ try:
             max_blitz_count = max(1, min(6, int(param.get("max_blitz_count", 6))))
             fallback_to_sortie = bool(param.get("fallback_to_sortie", False))
             equip_preset_mode = str(param.get("equip_preset_mode", "equip_overclock"))
+            if SESSION.run_id.startswith("daily_stamina_") and equip_preset_mode=="equip_overclock":
+                equip_preset_mode="import_warehouse"
             buy_prep_items = bool(param.get("buy_prep_items", True))
             buy_blessing = bool(param.get("buy_blessing", True))
             buy_diamond_items = bool(param.get("buy_diamond_items", True))
@@ -242,6 +245,8 @@ try:
             prep_ev_img = ""
             loop_limit = max(max_runs, 2) if prefer_blitz else max_runs
             for run_idx in range(1, loop_limit + 1):
+                if stop_requested():
+                    break
                 if prefer_blitz and blitz_total_times >= max_blitz_count and not fallback_to_sortie:
                     break
                 if (not prefer_blitz or blitz_exhausted) and battle_done >= max_runs:
@@ -359,6 +364,8 @@ try:
 
                 # 兼容「尚未购买祝福 / 部分战斗道具数量不足，是否继续闪击？ -> 确认」及「惊弦方案异常 -> 继续战斗」等战前提示
                 for _ in range(3):
+                    if stop_requested():
+                        break
                     controller.post_screencap().wait()
                     pre_img = controller.cached_image
                     pre_body, _ = ocr_region_texts(context, pre_img, [40, 320, 640, 420])
@@ -393,6 +400,8 @@ try:
                     allow_40_revive=allow_40_revive,
                 )
                 self._clear_post_match_popups(context, controller)
+                if outcome.result == "awaiting_confirmation":
+                    return False
                 if not outcome.started:
                     SESSION.add_note(f"无尽好友竞赛第 {run_idx} 场未进入实战（{outcome.note}），已停止")
                     break
@@ -483,10 +492,19 @@ try:
                     controller.post_click(595, 245).wait()
                     time.sleep(0.8)
                     changed = True
+                # 点击「导入仓库装备」后会弹出「覆盖当前预设，是否继续？」二次确认框，需先点右绿「确认」
+                controller.post_screencap().wait()
+                ov_texts, _ = ocr_region_texts(context, controller.cached_image, [80, 440, 560, 240])
+                if any(k in "".join(ov_texts) for k in ("覆盖当前预设", "是否继续")):
+                    if not _click_ocr(context, controller, "^确\\s*认$|^确\\s*定$", [360, 680, 270, 120], wait_s=0.9):
+                        controller.post_click(498, 739).wait()
+                        time.sleep(0.9)
 
             equipped_slots: list[str] = []
             if mode == "equip_overclock" and missing_indices:
                 for idx in missing_indices:
+                    if stop_requested():
+                        break
                     slot_name, (sx, sy), _ = PRESET_EQUIP_SLOTS[idx]
                     controller.post_click(sx, sy).wait()
                     time.sleep(1.1)
@@ -500,10 +518,19 @@ try:
                     controller.post_click(360, 1148).wait()
                     time.sleep(1.1)
 
-            # 若弹窗未自动关闭，点右上角蓝 X (653, 162) 返回战前准备
+            # 若弹窗未自动关闭，点右上角蓝 X (653, 162) 返回战前准备（若弹出尚未保存则点保存方案）
             for _ in range(3):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
-                chk_hdr, _ = ocr_region_texts(context, controller.cached_image, [200, 130, 320, 80])
+                cur_img = controller.cached_image
+                unsaved_texts, _ = ocr_region_texts(context, cur_img, [80, 440, 560, 240])
+                if any(k in "".join(unsaved_texts) for k in ("尚未保存", "保存方案")):
+                    if not _click_ocr(context, controller, "保存方案|^确\\s*认$|^确\\s*定$", [360, 680, 270, 120], wait_s=0.9):
+                        controller.post_click(498, 739).wait()
+                        time.sleep(0.9)
+                    continue
+                chk_hdr, _ = ocr_region_texts(context, cur_img, [200, 130, 320, 80])
                 if "预设方案" not in "".join(chk_hdr):
                     break
                 controller.post_click(653, 162).wait()
@@ -523,6 +550,8 @@ try:
         @staticmethod
         def _close_slot_picker_modal(context: Any, controller: Any) -> None:
             for _ in range(3):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 hdr, _ = ocr_region_texts(context, img, [200, 120, 320, 90])
@@ -542,6 +571,8 @@ try:
             """在「战机/装甲/副武器/僚机」选装列表中查找带「超频装备」标记的最高阶装备并点击「装备」。"""
             last_page_sig = ""
             for page in range(6):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 # 确认仍在装备选单弹窗而非误回到预设方案
@@ -616,7 +647,9 @@ try:
             details: list[str] = []
 
             for spec in ENDLESS_SUPPLY_ITEMS:
-                if spec.is_diamond and not buy_diamond_items:
+                if stop_requested():
+                    break
+                if spec.is_diamond and (not buy_diamond_items or not SESSION.allows_spend("endless_supply")):
                     continue
                 if spec.scroll_down_needed and not scrolled_down:
                     self._scroll_prep_list(controller, to_bottom=True)
@@ -673,6 +706,8 @@ try:
 
                 item_bought = 0
                 for batch_qty in steps:
+                    if stop_requested():
+                        break
                     # 每次点击前重新定位该行，防止购买后微移
                     controller.post_screencap().wait()
                     cur_img = controller.cached_image
@@ -777,6 +812,8 @@ try:
 
             # 若「批量购买」弹窗未自动关闭，点击右上角蓝 X (653, 412)
             for _ in range(2):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 chk_texts, _ = ocr_region_texts(context, controller.cached_image, [200, 385, 320, 75])
                 if "批量购买" not in "".join(chk_texts):
@@ -810,6 +847,8 @@ try:
         @staticmethod
         def _ensure_at_endless_ranking(context: Any, controller: Any) -> bool:
             for _ in range(7):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 hdr, _ = ocr_region_texts(context, img, [180, 140, 360, 80])
@@ -834,6 +873,8 @@ try:
         @staticmethod
         def _clear_post_match_popups(context: Any, controller: Any) -> None:
             for _ in range(12):
+                if stop_requested():
+                    break
                 if LtSweepPlannerAction is not None:
                     if LtSweepPlannerAction._handle_backpack_full_if_present(context, controller):
                         continue

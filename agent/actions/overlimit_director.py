@@ -12,6 +12,7 @@ from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_active_bgr
 from agent.core.ocr_utils import parse_progress_fraction
 from agent.core.runtime_state import SESSION
+from agent.core.stop import stop_requested
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,8 @@ try:
             station_summaries: list[str] = []
 
             for board in boards:
+                if stop_requested():
+                    break
                 if battles_done >= max_battles_per_run:
                     break
                 meta = OVERLIMIT_STATIONS.get(board)
@@ -186,6 +189,8 @@ try:
                     battles_done += b_cnt
                     wins_total += normal_wins
                     had_time_lock = had_time_lock or normal_locked
+                    if any(record.status == "pending" for record in SESSION.spend_records):
+                        return False
 
                 # 返回总览核对真实「完成挑战: X/12」，绝不盲花 200 钻
                 self._exit_station_to_hub(context, controller)
@@ -216,6 +221,8 @@ try:
                         wins_total += overlimit_wins
                         purchases_used += p_used
                         had_time_lock = had_time_lock or ol_locked
+                        if any(record.status == "pending" for record in SESSION.spend_records):
+                            return False
                         self._exit_station_to_hub(context, controller)
                         current_slots = self._read_hub_progress(
                             context, controller, progress_roi, stages_per_board * 2
@@ -274,6 +281,8 @@ try:
         @classmethod
         def _ensure_at_overlimit_hub(cls, context: Any, controller: Any) -> bool:
             for _ in range(8):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if cls._is_at_overlimit_hub(context, img):
@@ -346,6 +355,8 @@ try:
         @classmethod
         def _exit_station_to_hub(cls, context: Any, controller: Any) -> None:
             for _ in range(6):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if cls._is_at_overlimit_hub(context, img):
@@ -389,6 +400,8 @@ try:
             battles = 0
             hit_time_lock = False
             for stage_idx in range(stages_per_board):
+                if stop_requested():
+                    break
                 if wins >= needed or battles >= remaining_battle_budget:
                     break
                 if stage_idx > 0:
@@ -428,6 +441,8 @@ try:
                     cfg=PilotConfig(),
                     allow_40_revive=allow_40_revive,
                 )
+                if outcome.result == "awaiting_confirmation":
+                    break
                 if outcome.started:
                     self._wait_return_to_station_detail(context, controller)
                     battles += 1
@@ -462,6 +477,8 @@ try:
             stopped_reason = ""
 
             for stage_idx in range(stages_per_board):
+                if stop_requested():
+                    break
                 if wins >= needed or battles >= remaining_battle_budget:
                     break
                 if stage_idx > 0:
@@ -490,7 +507,16 @@ try:
                 controller.post_click(465, 1190).wait()
                 time.sleep(1.3)
 
-                if use_max_trial:
+                effective_use_max = bool(
+                    use_max_trial
+                    and SESSION.allows_spend(f"overlimit_max_{board}")
+                    and SESSION.config.diamond_budget >= max_trial_cost
+                )
+                effective_40_revive = bool(
+                    allow_40_revive and SESSION.allows_spend(f"overlimit_free_{board}_revive")
+                )
+
+                if effective_use_max:
                     # 若本关此前已购买/启用 MAX 试用，直接点「挑战」开战，绝不重复扣 200 钻
                     controller.post_screencap().wait()
                     trial_bar, _ = ocr_region_texts(context, controller.cached_image, [30, 890, 660, 115])
@@ -531,8 +557,14 @@ try:
                         time.sleep(1.5)
                     self._click_optional_start_confirm(context, controller)
                 else:
-                    # 不花钻：点弹窗中间免费「挑战」按钮 (360, 800)
-                    controller.post_click(360, 800).wait()
+                    # 不花钻：优先 OCR 点弹窗中间免费「挑战」按钮（兜底 (359, 796)）
+                    controller.post_screencap().wait()
+                    ch_hits = _collect_ocr_boxes(context, controller.cached_image, "^挑\\s*战$", [210, 740, 300, 120])
+                    if ch_hits:
+                        cx, cy, cw, ch, _ = ch_hits[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                    else:
+                        controller.post_click(359, 796).wait()
                     time.sleep(1.5)
                     self._click_optional_start_confirm(context, controller)
 
@@ -540,13 +572,16 @@ try:
                 outcome = run_single_battle(
                     context,
                     controller=controller,
-                    mode=f"overlimit_max_{board}" if use_max_trial else f"overlimit_free_{board}",
+                    mode=f"overlimit_max_{board}" if effective_use_max else f"overlimit_free_{board}",
                     battle_timeout_seconds=battle_timeout_s,
                     wait_combat_start_seconds=18.0,
                     poll_hz=5.0,
                     cfg=PilotConfig(),
-                    allow_40_revive=allow_40_revive,
+                    allow_40_revive=effective_40_revive,
                 )
+                if outcome.result == "awaiting_confirmation":
+                    stopped_reason = "复活扣钻待核实"
+                    break
                 if outcome.started:
                     self._wait_return_to_station_detail(context, controller)
                     battles += 1
@@ -564,6 +599,8 @@ try:
         @staticmethod
         def _click_optional_start_confirm(context: Any, controller: Any) -> None:
             for _ in range(2):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 # 仅在弹窗按钮区 (y >= 680) 精确匹配整词按钮标签，避免命中正文「是否以预设方案继续出击？」(y≈636)
                 hits = _collect_ocr_boxes(
@@ -584,6 +621,8 @@ try:
         def _wait_return_to_station_detail(context: Any, controller: Any) -> None:
             # 实测战斗胜利飞离 + 得分滚动动画需 10-14s 才弹出「继续」按钮，必须耐心等回关卡详情页！
             for step in range(22):
+                if stop_requested():
+                    break
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if _collect_ocr_boxes(context, img, "普通挑战|超限挑战", [140, 1135, 440, 105]):

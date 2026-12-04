@@ -77,12 +77,12 @@
     },
     "Overlimit_HubReady": {
         "recognition": "OCR",
-        "expected": "超限模式|完成挑战",
+        "expected": "超限模式|限模式|完成挑战|天龙座空间站|白鸟座空间站",
         "roi": [
-            60,
-            175,
-            600,
-            400
+            30,
+            165,
+            660,
+            960
         ],
         "action": "DoNothing",
         "post_wait_freezes": 350,
@@ -108,7 +108,7 @@
             "max_purchase_attempts": 16,
             "max_battles_per_run": 36,
             "battle_timeout_seconds": 180,
-            "allow_40_diamond_revive": false
+            "allow_40_diamond_revive": true
         },
         "next": [
             "Overlimit_Finish"
@@ -202,7 +202,7 @@
             "buy_diamond_items": true,
             "target_item_count": 6,
             "battle_timeout_seconds": 360,
-            "allow_40_diamond_revive": false
+            "allow_40_diamond_revive": true
         },
         "next": [
             "Endless_Finish"
@@ -229,9 +229,85 @@
             "mode": "standalone_yolo",
             "battle_timeout_seconds": 360,
             "wait_combat_start_seconds": 30,
-            "allow_40_diamond_revive": false,
+            "allow_40_diamond_revive": true,
             "use_yolo": true,
             "yolo_target_fps": 30
+        }
+    },
+    "Task_EndlessGroup": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_endless_group",
+            "label": "无尽限时小组赛"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "EndlessGroup_RunDirector"
+        ]
+    },
+    "EndlessGroup_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtEndlessTournamentAction",
+        "custom_action_param": {
+            "kind": "group",
+            "allow_40_diamond_revive": true
+        },
+        "next": [
+            "EndlessGroup_Finish"
+        ]
+    },
+    "EndlessGroup_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_endless_group",
+            "label": "无尽限时小组赛"
+        }
+    },
+    "Task_EndlessChampionship": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_endless_championship",
+            "label": "无尽争霸赛"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "EndlessChampionship_RunDirector"
+        ]
+    },
+    "EndlessChampionship_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtEndlessTournamentAction",
+        "custom_action_param": {
+            "kind": "championship",
+            "allow_40_diamond_revive": true
+        },
+        "next": [
+            "EndlessChampionship_Finish"
+        ]
+    },
+    "EndlessChampionship_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_endless_championship",
+            "label": "无尽争霸赛"
         }
     }
 }

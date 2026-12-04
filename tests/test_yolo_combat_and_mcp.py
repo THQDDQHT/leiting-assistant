@@ -122,7 +122,7 @@ def test_mcp_atomic_diamond_guard_blocks_pay_prompts_by_default():
         ["确认购买", "花费钻石 200"],
         allow_diamond_spend=True,
     )
-    assert ok_allowed is True
+    assert ok_allowed is False
 
     ok_safe, _ = check_atomic_diamond_guard(
         ["活动关卡", "陨石陷阱", "扫荡", "返回"],
@@ -230,64 +230,39 @@ def test_overlimit_confirm_handles_crystal_warning_continue_battle():
     ctrl.post_click.assert_called_once_with(520, 795)
 
 
-def test_handle_revive_popup_prefers_free_revive_then_declines():
+def test_handle_revive_popup_prefers_free_revive_then_declines(monkeypatch):
     from types import SimpleNamespace
     from agent.actions.combat_pilot import handle_revive_popup_with_context
 
+    monkeypatch.setattr("agent.core.revive.time.sleep", lambda _: None)
     ctrl = MagicMock()
-    ctrl.post_click.return_value.wait.return_value = None
+    ctrl.post_click.return_value.wait.return_value.succeeded = True
     img = np.zeros((1280, 720, 3), dtype=np.uint8)
+    title = SimpleNamespace(box=[246, 541, 225, 27], text="本局还有4次复活机会", score=.99)
+    free = SimpleNamespace(box=[447, 635, 96, 37], text="免广告复活", score=.95)
+    ctx = MagicMock()
+    ctrl.cached_image = img.copy()
+    ctrl.cached_image[22:33, 18:80] = (220, 160, 40)
+    ctrl.cached_image[30:53, 115:230] = (25, 162, 241)
+    ctx.run_recognition.side_effect = [
+        SimpleNamespace(all_results=[title, free]), SimpleNamespace(all_results=[]),
+    ]
 
-    # 场景 1：存在「免费复活」按钮 -> 优先点免费复活
-    ctx_free = MagicMock()
+    result = handle_revive_popup_with_context(ctx, ctrl, img, mode="overlimit_test", allow_free_revive=True)
+    assert result == "free_revive"
+    ctrl.post_click.assert_called_once_with(495, 653)
 
-    def reco_free(node, image, pipeline_override=None):
-        exp = (pipeline_override or {}).get("Helper_OcrRegion", {}).get("expected", "")
-        if exp == "复活":
-            return SimpleNamespace(hit=True, box=[240, 480, 200, 50])
-        return SimpleNamespace(
-            hit=True,
-            filtered_results=[SimpleNamespace(box=[240, 620, 200, 60], text="免费复活")],
-            all_results=[],
-            best_result=None,
-        )
-
-    ctx_free.run_recognition.side_effect = reco_free
-    res = handle_revive_popup_with_context(
-        ctx_free,
-        ctrl,
-        img,
-        mode="overlimit_test",
-        allow_free_revive=True,
-        allow_40_revive=True,
-    )
-    assert res == "free_revive"
-    ctrl.post_click.assert_called_once_with(340, 650)
-
-    # 场景 2：无免费按钮且不花钻 -> 点蓝 X (614, 558) 放弃
-    ctrl.reset_mock()
-    ctx_decline = MagicMock()
-
-    def reco_decline(node, image, pipeline_override=None):
-        exp = (pipeline_override or {}).get("Helper_OcrRegion", {}).get("expected", "")
-        if exp == "复活":
-            return SimpleNamespace(hit=True, box=[240, 480, 200, 50])
-        return SimpleNamespace(hit=False, box=None, filtered_results=[], all_results=[], best_result=None)
-
-    ctx_decline.run_recognition.side_effect = reco_decline
-    res2 = handle_revive_popup_with_context(
-        ctx_decline,
-        ctrl,
-        img,
-        mode="overlimit_test",
-        allow_free_revive=True,
-        allow_40_revive=False,
-    )
-    assert res2 == "declined"
+    ctrl.post_click.reset_mock()
+    ctx.run_recognition.side_effect = [
+        SimpleNamespace(all_results=[title]),
+        SimpleNamespace(all_results=[SimpleNamespace(box=[180, 250, 170, 51], text="本次得分", score=.99)]),
+    ]
+    result = handle_revive_popup_with_context(ctx, ctrl, img, mode="overlimit_test", allow_free_revive=True)
+    assert result == "declined"
     ctrl.post_click.assert_called_once_with(614, 558)
 
 
-def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_16_tools(tmp_path: Path):
+def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_tools(tmp_path: Path):
     from agent.combat.yolo_detector import get_shared_yolo_detector
     from agent.mcp_server import create_mcp_server
 
@@ -328,7 +303,7 @@ def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_16_tools(tmp_pa
     assert res["stopped_by_guard"] is True
     ctrl.post_click.assert_called_once_with(340, 845)
 
-    # 守护模式开关与工具注册完整性（16 个工具）
+    # 守护模式开关与工具注册完整性
     st_on = rt.set_auto_combat_watcher(True, poll_interval=0.5)
     assert st_on["enabled"] is True
     assert st_on["thread_alive"] is True
@@ -340,16 +315,18 @@ def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_16_tools(tmp_pa
     tool_mgr = getattr(mcp, "_tool_manager", None)
     if tool_mgr is not None and hasattr(tool_mgr, "list_tools"):
         names = {t.name for t in tool_mgr.list_tools()}
-        expected_16 = {
+        expected_tools = {
             "list_tasks",
             "start_task",
             "get_job_status",
             "cancel_job",
+            "take_control",
             "get_last_report",
             "get_screen",
             "tap",
             "swipe",
             "click_text",
+            "guarded_spend",
             "dismiss_popups",
             "ensure_home",
             "start_yolo_combat",
@@ -358,13 +335,14 @@ def test_shared_yolo_detector_and_mcp_watcher_dismiss_popups_and_16_tools(tmp_pa
             "get_combat_telemetry",
             "record_combat_frames",
         }
-        assert expected_16.issubset(names), f"missing tools: {expected_16 - names}"
+        assert expected_tools.issubset(names), f"missing tools: {expected_tools - names}"
 
 
 def test_confirm_handlers_never_click_crystal_popup_body_prose(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
     from agent.actions.overlimit_director import LtOverlimitDirectorAction
     from agent.combat import yolo_pilot
+    monkeypatch.setattr(yolo_pilot, "TELEMETRY_FILE", tmp_path / "telemetry.json")
 
     # 1) OverlimitDirector: 传入真实日志中的正文框 (y=636) 与按钮框 (y=773)，必须点按钮 (509, 792) 而非正文 (359, 651)
     if LtOverlimitDirectorAction is not None:
@@ -457,3 +435,38 @@ def test_confirm_handlers_never_click_crystal_popup_body_prose(tmp_path: Path, m
     assert dres["clicks"] == 1
     assert dres["clicked"][0]["pos"] == [509, 792]
     ctrl3.post_click.assert_called_once_with(509, 792)
+
+
+def test_settlement_stamina_bar_is_not_a_battle_badge(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from agent.combat import mumu_fast_io
+    from agent.core.combat_hud import battle_badge_visible_bgr
+    from agent.mcp_server import LeitingMcpRuntime
+    from agent.recognitions.combat_hud_reco import detect_player_hp_bar_present_bgr
+
+    score_page = np.zeros((1280, 720, 3), dtype=np.uint8)
+    score_page[30:53, 115:230] = (25, 162, 241)
+    assert detect_player_hp_bar_present_bgr(score_page[30:62, 115:520])
+    assert not battle_badge_visible_bgr(score_page)
+
+    battle = score_page.copy()
+    battle[22:33, 18:80] = (220, 160, 40)
+    assert battle_badge_visible_bgr(battle)
+
+    rt = LeitingMcpRuntime(project_root=tmp_path)
+    rt._controller = MagicMock(cached_image=score_page)
+    rt._get_warm_yolo_detector = MagicMock(return_value=SimpleNamespace(backend_name="fixture", model_path="fixture"))
+    rt._write_telemetry = MagicMock()
+    rt._run_ocr_boxes = MagicMock(side_effect=[[
+        {"text": "本次得分", "box": [235, 257, 250, 52], "center": [360, 283], "score": .99},
+        {"text": "继续", "box": [318, 1095, 84, 40], "center": [360, 1115], "score": .99},
+    ], [{"text": "闯关模式", "box": [440, 1100, 153, 60], "center": [516, 1130], "score": .99}]])
+    drag = MagicMock()
+    monkeypatch.setattr(mumu_fast_io, "FingerDragController", lambda *_a, **_k: drag)
+    tel = rt._run_mcp_yolo_battle_loop(
+        mode="fixture", timeout_seconds=1, target_fps=30, allow_free_revive=False, allow_40_revive=False,
+    )
+    assert tel.result == "settled"
+    rt._controller.post_click.assert_called_once_with(360, 1115)
