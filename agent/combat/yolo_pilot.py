@@ -99,6 +99,7 @@ def run_yolo_battle(
     tel.result = "running"
 
     start_ts = time.monotonic()
+    last_activity_ts = start_ts
     last_revive_probe = 0.0
     last_ocr_check_ts = 0.0
     last_tel_flush_ts = 0.0
@@ -122,14 +123,20 @@ def run_yolo_battle(
     dodge_t0: float | None = None
     consecutive_errors = 0
 
+    hard_timeout_s = max(battle_timeout_seconds, 1800.0) if pvp_hud_mode else battle_timeout_seconds
     try:
-        while (time.monotonic() - start_ts) < battle_timeout_seconds:
+        while (time.monotonic() - start_ts) < hard_timeout_s:
             if (stop_event is not None and stop_event.is_set()) or stop_requested():
                 tel.result = "cancelled"
                 tel.note = "收到外部停止信号"
                 return tel
 
             loop_ts = time.monotonic()
+            if pvp_hud_mode and combat_started and (loop_ts - last_activity_ts) >= 95.0:
+                tel.result = "timeout"
+                tel.note = "PVP 连续 95s 无战斗/选卡/复活进展（防卡死安全退出）"
+                tel.elapsed_seconds = round(loop_ts - start_ts, 1)
+                return tel
             tel.elapsed_seconds = round(loop_ts - start_ts, 1)
             if (loop_ts - last_tel_flush_ts) >= 0.5:
                 _write_telemetry_snapshot(tel)
@@ -175,10 +182,39 @@ def run_yolo_battle(
 
             # 高速路径：战斗已开始且顶部玩家血条清晰可见（或全员恶人 PVP 战斗已确认存活）-> 直接走 30+ FPS YOLO 识别与避弹！
             # The background HUD can remain visible behind a modal (revive popup or mid-battle equation picker).
-            if pvp_hud_mode and combat_started and pvp_combat_live and (loop_ts - last_pvp_check_ts) >= 0.9:
-                # 周期性退出高速支路做一次轻量 OCR 核验（检查免费复活 / 选卡 / 结算 / 返回大厅）
-                pvp_combat_live = False
-                last_ocr_check_ts = 0.0
+            if pvp_hud_mode and combat_started and pvp_combat_live and (loop_ts - last_pvp_check_ts) >= 1.15:
+                # 轻量两带探测（顶栏 [0,0,720,145] 兼顾 HUD 与选卡标题 + 复活按钮窄带 [155,760,420,110]），
+                # 无弹窗时直接保持高速 YOLO 支路，避免每 0.65s 连跑 6 次全幅 OCR 把帧率拖跌到 8 FPS！
+                last_pvp_check_ts = loop_ts
+                if context is not None:
+                    try:
+                        pvp_top, _ = ocr_region_texts(context, image, [0, 0, 720, 145])
+                        pvp_top_merged = "".join(pvp_top).replace(" ", "")
+                        if custom_equation_handler is not None and any(
+                            tok in pvp_top_merged
+                            for tok in ("选择复仇方程", "复仇方程", "给对手使坏", "选择恶行", "恶行方程", "剩余可选次数")
+                        ):
+                            if custom_equation_handler(context, ctrl, image, drag):
+                                last_activity_ts = time.monotonic()
+                                last_pvp_check_ts = last_activity_ts
+                                tel.equations_picked += 1
+                                non_combat_streak = 0
+                                continue
+                        rev_strip, _ = ocr_region_texts(context, image, [155, 760, 420, 110])
+                        rev_strip_merged = "".join(rev_strip)
+                        if any(k in rev_strip_merged for k in ("免费复活", "认输了", "已被击毁")):
+                            drag.release_all()
+                            pvp_combat_live = False
+                            last_ocr_check_ts = 0.0
+                        elif classify_screen_phase(pvp_top, player_hp_bar_visible=hp_bar_visible) != "combat":
+                            drag.release_all()
+                            pvp_combat_live = False
+                            last_ocr_check_ts = 0.0
+                    except Exception as exc:
+                        drag.release_all()
+                        pvp_combat_live = False
+                        last_ocr_check_ts = 0.0
+                        logger.warning("PVP 轻量弹窗探测异常 (%s): %s", mode, exc)
             if context is not None and combat_started and hp_bar_visible and loop_ts - last_revive_probe >= 2.5:
                 last_revive_probe = loop_ts
                 try:
@@ -196,6 +232,7 @@ def run_yolo_battle(
                     drag.release_all()
                     logger.warning("YOLO 战斗中弹窗探测异常 (%s): %s", mode, exc)
             if combat_started and (hp_bar_visible or (pvp_hud_mode and pvp_combat_live)):
+                last_activity_ts = loop_ts
                 non_combat_streak = 0
                 lobby_confirm_streak = 0
                 if dodge_t0 is None:
@@ -292,6 +329,7 @@ def run_yolo_battle(
             if context is not None and custom_equation_handler is not None and custom_equation_handler(
                 context, ctrl, image, drag
             ):
+                last_activity_ts = time.monotonic()
                 tel.equations_picked += 1
                 non_combat_streak = 0
                 continue
@@ -302,6 +340,58 @@ def run_yolo_battle(
                 tel.equations_picked += 1
                 non_combat_streak = 0
                 continue
+
+            # PVP 模式优先检测「免费复活」弹窗（必须在结算检测之前，避免被结算误判或错过 10 秒倒计时！）
+            if pvp_hud_mode and combat_started and context is not None:
+                pvp_rev_texts, _ = ocr_region_texts(context, image, [80, 560, 580, 320])
+                pvp_rev_merged = "".join(pvp_rev_texts)
+                if any(k in pvp_rev_merged for k in ("免费复活", "您已被击毁", "已被击毁", "认输了", "准备好继续战斗")):
+                    pvp_combat_live = False
+                    free_hit = context.run_recognition(
+                        "Helper_OcrRegion",
+                        image,
+                        pipeline_override={
+                            "Helper_OcrRegion": {
+                                "recognition": "OCR",
+                                "expected": "免\\s*费\\s*复\\s*活",
+                                "roi": [330, 760, 300, 120],
+                            }
+                        },
+                    )
+                    if free_revive_eff and free_hit and getattr(free_hit, "hit", False) and getattr(free_hit, "box", None):
+                        hit_txt = "".join(getattr(it, "text", "") for it in (getattr(free_hit, "filtered_results", None) or ()))
+                        if not any(bad in hit_txt for bad in ("钻石", "购买", "元")) and not any(ch.isdigit() for ch in hit_txt):
+                            fx, fy, fw, fh = free_hit.box
+                            ctrl.post_click(fx + fw // 2, fy + fh // 2).wait()
+                            logger.info("全员恶人 PVP 触发免费复活 @ (%d, %d)", fx + fw // 2, fy + fh // 2)
+                            SESSION.add_note("战斗复活 (evil_arena) free_revive PVP 免费复活")
+                            planner.reset_life(time.monotonic())
+                            tracker.reset()
+                            detector.reset()
+                            last_activity_ts = time.monotonic()
+                            non_combat_streak = 0
+                            last_ocr_check_ts = 0.0
+                            time.sleep(0.85)
+                            continue
+                    # 若无免费复活（且右侧需花钻或免费次数为 0），严禁花钻，点左侧「认输了」干净进入结算
+                    if "认输了" in pvp_rev_merged and "免费复活" not in pvp_rev_merged:
+                        giveup_hit = context.run_recognition(
+                            "Helper_OcrRegion",
+                            image,
+                            pipeline_override={
+                                "Helper_OcrRegion": {
+                                    "recognition": "OCR",
+                                    "expected": "^认\\s*输\\s*了$",
+                                    "roi": [100, 760, 240, 120],
+                                }
+                            },
+                        )
+                        if giveup_hit and getattr(giveup_hit, "hit", False) and getattr(giveup_hit, "box", None):
+                            gx, gy, gw, gh = giveup_hit.box
+                            ctrl.post_click(gx + gw // 2, gy + gh // 2).wait()
+                            logger.info("全员恶人 PVP 免费复活已用尽，点击认输进入结算 @ (%d, %d)", gx + gw // 2, gy + gh // 2)
+                            time.sleep(1.0)
+                            continue
 
             if context is not None:
                 settle_res = _detect_and_handle_settlement(
@@ -321,34 +411,7 @@ def run_yolo_battle(
                     return tel
 
             # 复活弹窗优先免费，付费受价格与次数护栏保护。
-            if combat_started and context is not None:
-                # 兼容全员恶人 PVP 免费复活弹窗（「您已被击毁...」「认输了」「免费复活 / 剩余次数：2」），严禁点花钻项
-                if pvp_hud_mode:
-                    pvp_rev_texts, _ = ocr_region_texts(context, image, [140, 560, 480, 320])
-                    pvp_rev_merged = "".join(pvp_rev_texts)
-                    if "免费复活" in pvp_rev_merged and ("您已被击毁" in pvp_rev_merged or "认输了" in pvp_rev_merged):
-                        pvp_combat_live = False
-                        free_hit = context.run_recognition(
-                            "Helper_OcrRegion",
-                            image,
-                            pipeline_override={
-                                "Helper_OcrRegion": {
-                                    "recognition": "OCR",
-                                    "expected": "^免\\s*费\\s*复\\s*活$",
-                                    "roi": [330, 770, 290, 110],
-                                }
-                            },
-                        )
-                        if free_revive_eff and free_hit and getattr(free_hit, "hit", False) and getattr(free_hit, "box", None):
-                            fx, fy, fw, fh = free_hit.box
-                            ctrl.post_click(fx + fw // 2, fy + fh // 2).wait()
-                            logger.info("全员恶人 PVP 触发免费复活 @ (%d, %d)", fx + fw // 2, fy + fh // 2)
-                            SESSION.add_note("战斗复活 (evil_arena) free_revive PVP 免费复活")
-                            planner.reset_life(time.monotonic())
-                            tracker.reset()
-                            detector.reset()
-                            time.sleep(0.9)
-                            continue
+            if combat_started and context is not None and not pvp_hud_mode:
                 revive_res = handle_revive_popup_with_context(
                     context,
                     ctrl,
@@ -474,7 +537,7 @@ def run_yolo_battle(
                 else:
                     time.sleep(0.25)
 
-        if combat_started and context is not None:
+        if combat_started and context is not None and not pvp_hud_mode:
             drag.release_all()
             _graceful_exit_on_timeout(context, ctrl)
         tel.result = "timeout"

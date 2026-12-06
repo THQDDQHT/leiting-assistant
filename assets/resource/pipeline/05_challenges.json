@@ -347,8 +347,8 @@
         "custom_action": "LtEvilArenaDirectorAction",
         "custom_action_param": {
             "max_matches": 2,
-            "battle_timeout_seconds": 240,
-            "match_wait_seconds": 50
+            "battle_timeout_seconds": 1800,
+            "match_wait_seconds": 60
         },
         "next": [
             "EvilArena_Finish"

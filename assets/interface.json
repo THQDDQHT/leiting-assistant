@@ -106,16 +106,6 @@
             ]
         },
         {
-            "name": "daily_treasure_hunt",
-            "label": "免费夺宝（宝箱与转盘）",
-            "entry": "Task_TreasureHunt",
-            "default_check": true,
-            "group": [
-                "daily"
-            ],
-            "description": "核对免费状态后领取免费宝箱与免费转盘（自动关闭「自动转盘」防止连扣钻）。 在兑换页核验维多利亚的每日免费星辉。"
-        },
-        {
             "name": "warehouse_maintain",
             "label": "仓库维护（装备合成与经验合成）",
             "entry": "Task_WarehouseMaintain",
@@ -128,6 +118,26 @@
                 "opt_warehouse_exp_synth",
                 "opt_warehouse_sale"
             ]
+        },
+        {
+            "name": "daily_equipment_growth",
+            "label": "每日快速进阶检查（不换装/不改UP）",
+            "entry": "Task_EquipmentGrowth",
+            "default_check": true,
+            "group": [
+                "warehouse"
+            ],
+            "description": "巡检仓库背包四个部位的可快速进阶紫装，经验与金币充足时自动快速进阶；绝不更换已穿戴装备或改动合成/BOSS UP。"
+        },
+        {
+            "name": "daily_treasure_hunt",
+            "label": "免费夺宝（宝箱与转盘）",
+            "entry": "Task_TreasureHunt",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "核对免费状态后领取免费宝箱与转盘（途中满包自动经验合成续转），并在兑换页核验每日免费星辉。"
         },
         {
             "name": "sweep_hero_and_levels",
@@ -278,6 +288,16 @@
                 "challenge"
             ],
             "description": "接管当前已进入的任意战斗局：在 RTX 5060 Ti 上以 30+ FPS 运行定制 YOLO11n 识别弹幕/激光/敌机/道具，并持续多点拖拽避弹与保命开盾。"
+        },
+        {
+            "name": "daily_rotating_events",
+            "label": "限时活动免费次数与奖励",
+            "entry": "Task_RotatingEvents",
+            "default_check": true,
+            "group": [
+                "daily"
+            ],
+            "description": "自动核查并领取惊雷入阵每日免费礼包、使用免费雷暴涡芯及领取星空藏宝图奖励（严格零钻）。"
         },
         {
             "name": "daily_mail_and_rewards",
@@ -1109,6 +1129,17 @@
                     }
                 },
                 {
+                    "name": "warehouse_maintain",
+                    "enabled": true,
+                    "option": {
+                        "opt_warehouse_sale": "off"
+                    }
+                },
+                {
+                    "name": "daily_equipment_growth",
+                    "enabled": true
+                },
+                {
                     "name": "daily_treasure_hunt",
                     "enabled": true
                 },
@@ -1131,27 +1162,12 @@
                     }
                 },
                 {
-                    "name": "warehouse_maintain",
-                    "enabled": true,
-                    "option": {
-                        "opt_warehouse_sale": "off"
-                    }
-                },
-                {
                     "name": "challenge_overlimit",
                     "enabled": true,
                     "option": {
                         "opt_overlimit_target": "nine",
-                        "opt_overlimit_max_trial": "on"
+                        "opt_overlimit_max_trial": "off"
                     }
-                },
-                {
-                    "name": "challenge_endless_group",
-                    "enabled": true
-                },
-                {
-                    "name": "challenge_endless_championship",
-                    "enabled": true
                 },
                 {
                     "name": "challenge_endless",
@@ -1163,12 +1179,36 @@
                     }
                 },
                 {
+                    "name": "challenge_endless_group",
+                    "enabled": true
+                },
+                {
+                    "name": "challenge_endless_championship",
+                    "enabled": true
+                },
+                {
                     "name": "challenge_cruise",
                     "enabled": true,
                     "option": {
                         "opt_cruise_build": "hit_tank",
-                        "opt_cruise_allow_40_revive": "on"
+                        "opt_cruise_allow_40_revive": "off"
                     }
+                },
+                {
+                    "name": "challenge_star_tower",
+                    "enabled": true
+                },
+                {
+                    "name": "challenge_void_rift",
+                    "enabled": true
+                },
+                {
+                    "name": "challenge_evil_arena",
+                    "enabled": true
+                },
+                {
+                    "name": "daily_rotating_events",
+                    "enabled": true
                 },
                 {
                     "name": "daily_mail_and_rewards",

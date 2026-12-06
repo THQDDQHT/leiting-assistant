@@ -8,12 +8,24 @@ from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
 
 
+def _resolve_panel_controller(context, controller=None):
+    if controller is not None:
+        return controller
+    ctx_dict = getattr(context, "__dict__", None)
+    if isinstance(ctx_dict, dict) and "_lt_cached_controller" in ctx_dict:
+        return ctx_dict["_lt_cached_controller"]
+    ctrl = context.tasker.controller
+    if isinstance(ctx_dict, dict):
+        ctx_dict["_lt_cached_controller"] = ctrl
+    return ctrl
+
+
 class Panel:
     """One captured frame and its OCR boxes in the game's 720 × 1280 coordinate space."""
 
     def __init__(self, context, controller=None):
         self.context = context
-        self.controller = controller if controller is not None else context.tasker.controller
+        self.controller = _resolve_panel_controller(context, controller)
         self.controller.post_screencap().wait()
         self.image = self.controller.cached_image
         self.items = _collect_ocr_boxes(context, self.image, ".+", [0, 0, 720, 1280])

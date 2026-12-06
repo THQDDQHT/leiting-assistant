@@ -135,8 +135,25 @@
 - **新增 3 个严格零钻日常玩法模块（均已在 `TASK_ENTRY_MAP` / `interface.json` / `05_challenges.json` 注册）**：
   - `challenge_void_rift`（**虚空裂隙**，`agent/actions/void_rift_director.py`）：双帧护栏领取 `秘钥工坊` 每日免费礼包（`10 钻 + 5 限时密钥`，实机成功清红点）+ `虚空讨伐` 限时匹配（超时安全退出）+ `裂隙远征令` 免费任务（严禁 98 元解锁）。
   - `challenge_star_tower`（**逐星长阶**，`agent/actions/star_tower_director.py`）：领取每日免费 `×5` 逐星信标（实机 `94→99` 清红点）+ `yolo_pilot` 自动消除开局「本关特性 / 点击任意区域开始游戏」暗化遮罩 + GPU YOLO 实打（实测 `21.2 FPS`），仅允许 VIP 免费复活，战败自动返还信标并安全停手。
-  - `challenge_evil_arena`（**全员恶人竞技场**，`agent/actions/evil_arena_director.py`）：从首页右上角展开活动横幅进入（识别 PP-OCRv5 `全员怒`），安全核对并跳过未达标声望里程碑，处理「预设装备失效 -> 继续战斗」弹窗；接入 PVP 双人 HUD 实时 YOLO 避弹、`免费复活 (495,830)` 自动触发，以及基于 TapTap 实测配方的有状态 debuff 合成规划器 `EvilArenaEquationPlanner`（三卡真实坐标 `y=310..570`、中心 `y=440`，实机卡名别名 `畸变战机`/`装甲敌机`/`精神攻击`/`爆弹迟滞`）；实机单局 1671 帧 GPU YOLO 避弹、零重复选卡 13 次（`小兵血量→导弹→陨石→陨石血量→陨石血量→陨石数量→小兵血量→弹幕→BOSS血量→重伤`），全程 0 钻支出。
-- **双端验证状态（2026-12-06）**：Mac `check_project.py` 通过、`pytest` **98 passed**；THQD `check_project.py` 通过、`pytest` **96 passed, 2 skipped**、`pack_for_mfa.py` 已同步 `install\`，实机全程 `diamond_budget=0` 验证总扣钻 `0`、净赚 `+120` 钻（`27187 -> 27307`）。
+  - `challenge_evil_arena`（**全员恶人竞技场**，`agent/actions/evil_arena_director.py`）：从首页右上角展开活动横幅进入（兼容 `全员怒/全员惑/全领恶人/诸之战`）；大厅判定改用正楷锚点（`战神之力/本期最高/自由匹配/锁定战力`）防花体字漏判；支持「预设装备失效 -> 继续战斗」、PVP 双人 HUD（含 `Lv0~Lv9/VS`）实时 GPU YOLO 避弹、`0.65s` 周期监测并优先于结算触发 2 次免费复活（`免费复活 (495,830)`，0 钻）；顶部标题 `[100,15,520,130]` 准确区分 `选择复仇方程`（T0 首选 `恶魔契约` > `残军首领` > `高效暴走` > `医疗水晶` > `龙套克星` > `量子爆弹` > `陨石克星` > `隐形战机`）与 `给对手使坏`（补齐 `量子熵减`/`陨石频增`/`导弹频增`/`弹幕滞留`/`虚弱战机`/`虚弱副武器`/`虚弱僚机` 等全量实机卡名 + 锁链聚焦 + 对应列 `y≈686` `选择` 按钮确认 + 防收起残影）；PVP 活跃对局不以固定短时长打断，仅防连续 95s 无进展卡死（大兜底 1800s）。实机完整一局（`job_135433_1a7f40`，378.2s）验证：2790 帧避弹（识别敌弹 11,853 次、躲避 330 次）、2 次免费复活均 3 秒内触发并秒选复仇方程（`残军首领`、`医疗水晶`）、左/中/右卡位均衡按配方选卡、自然打到胜负结算并读出真实声望变化 `825 -> 848` 后干净返回首页，全程 0 钻支出。
+- **双端验证状态（2026-12-06 上午）**：Mac `check_project.py` 通过、`pytest` **99 passed**；THQD `check_project.py` 通过、`pytest` **97 passed, 2 skipped**、`pack_for_mfa.py` 已同步 `install\`，实机全程 `diamond_budget=0` 验证总扣钻 `0`。
+
+### 2026-12-06 下午：深度审计复核与多局死锁/免费复活/轮换活动/PVP 帧率根治（已实机连跑验证）
+
+- **逐星长阶等 2 次上限模式的 VIP 免费复活修复（`agent/core/revive.py` + `agent/mcp_server.py`）**：
+  - 根因：原逻辑将右侧无标价「复活」硬编码绑定 `title[0] == 4`（仅 4 次上限模式命中），导致逐星长阶首死 `本局还有2次复活机会` 漏判放弃；
+  - 修复：放宽为 `title[0] >= 1` 且右侧按钮区 `(415, 605, 650, 700)` 内无任何含数字/`钻石`/`购买`/`元` 的 OCR 框时允许 VIP 免费复活 `(512, 656)`，同时严格拦截左侧付费复活 `(197, 656)`；实机 `job_162039_1ba238` 触发免费复活通关 `7阶 -> 8阶`（`0` 钻），`job_164948_29ad6a` 首死免费复活、二死进入付费档后安全放弃。
+- **跨任务多局战斗 CUDA/OpenMP 线程死锁根治（`agent/combat/yolo_detector.py`）**：
+  - 根因：MaaFramework `AgentServer` 不同任务回调运行在不同瞬态原生 C++ 线程，跨线程共享调用 PyTorch CUDA / cuDNN / Intel OpenMP `YOLO.predict()` 会在第二场战斗第 0 帧永久死锁（复现「超限二战卡死」与连跑卡死）；
+  - 修复：`YoloCombatDetector` 将模型加载、预热及全部 `_model.predict()` 固定在单一常驻 Python 守护线程 `lt-yolo-cuda-worker`（`torch.set_num_threads(1)` + `8s` 推理超时自动降级兜底），彻底消除跨 C++ 回调线程死锁。
+- **全员恶人 PVP 帧率翻倍与实机卡名校准（`yolo_pilot.py` + `evil_arena_director.py` + `combat_pilot.py`）**：
+  - 将战中每 `0.65s` 连跑 6 次全幅 OCR 改为每 `1.15s` 轻量双窄带探测（顶栏 `[0,0,720,145]` 兼顾 HUD 与选卡标题 + 复活窄带 `[155,760,420,110]`），实机纯战帧率由 `8.4 FPS` 提升至 **`20.6~21.1 FPS`**（含 13 次选卡与 2 次复活的全程均速 `16.8 FPS`）；
+  - 补齐实机日志真实二阶/功能卡名（`陨石潮` -> `一排陨石`、`巨型首领` -> `BOSS血量`、`武器升级`）与胜利横幅 `作恶成功`，将 `弹幕滞留` 归入二阶并按短链权重评分，同时阻断单双字短词误匹配未收录紫/金卡。
+- **轮换活动 `惊雷入阵` / `万钧狂雷` / `星空藏宝图` 实机闭环（`rotating_events.py` + `daily_panel.py` + `warehouse_clean.py`）**：
+  - 补齐点击「免费」后服务端延迟 `~1.5~2.2s` 弹出 `恭喜获得` 的多帧轮询，以及「万钧狂雷」单抽后暗底发光风暴宝箱遮罩 `(360, 760)` 自动点开与 `count=0` 退页点击 `(667, 111)`；
+  - `Panel(context)` 在 `context.__dict__` 缓存单一 `controller` 句柄避免重复跨进程取句柄失效；`_has_synthesizable_exp_items` 兼容拆框 `合成数量` 返回 `None` 防早退；
+  - 同步对齐 `assets/interface.json`（补注册 `daily_equipment_growth` 与 `daily_rotating_events`，重排 `warehouse_maintain -> daily_equipment_growth -> daily_treasure_hunt`，校准 `vip_full_daily` 零钻预设）、打包同步 `THQD` 的 **`mfa\` 与 `install\` 双目录**，并将 `game-hub` 与 `C:\Users\HQD\.dsh\storages\schedule.json` 的 `leiting` 单轮超时上调至 `75` 分钟（同步清除 `game-hub/AGENTS.md` 残留的第一队养成描述）。
+- **最终双端与实机连跑状态（2026-12-06 下午）**：Mac `pytest` **104 passed**；`THQD` `pytest` **102 passed, 2 skipped**；真机五任务连跑 `job_164948_29ad6a`（`startup_and_home -> daily_rotating_events -> challenge_star_tower -> challenge_evil_arena -> session_report`）5/5 全部 `completed`，全程 `diamonds_spent=0`（`27607 -> 27607`）。
 
 ## 关键业务约束（从用户需求继承）
 

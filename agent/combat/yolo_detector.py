@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
 from pathlib import Path
@@ -45,6 +46,9 @@ def get_shared_yolo_detector(
 class YoloCombatDetector:
     """《雷霆战机》实时战斗目标检测器：优先加载 RTX 5060 Ti GPU 上的定制 YOLO11n 模型，
     若模型文件尚不存在或环境缺少 ultralytics/CUDA，则无缝退回到光流+视觉兜底检测器。
+
+    所有 PyTorch/CUDA/OpenMP 模型加载与 `predict()` 调用均固定在单一常驻 Python 守护线程执行，
+    彻底规避 MaaFramework 多任务切换时跨 C++ 回调线程复用 CUDA/OpenMP 上下文导致的永久死锁。
     """
 
     def __init__(
@@ -55,21 +59,29 @@ class YoloCombatDetector:
         iou_threshold: float = 0.45,
         imgsz: int = 640,
         allow_fallback: bool = True,
+        infer_timeout_s: float = 8.0,
     ) -> None:
         self.model_path = Path(model_path) if model_path else DEFAULT_MODEL_PATH
         self.conf_threshold = float(conf_threshold)
         self.iou_threshold = float(iou_threshold)
         self.imgsz = int(imgsz)
         self.allow_fallback = bool(allow_fallback)
+        self._infer_timeout_s = max(0.5, float(infer_timeout_s))
 
         self._model: Any = None
         self._device: str = "cpu"
         self._half: bool = False
         self._fallback = MotionColorAutoLabeler()
         self.backend_name: str = "uninitialized"
-        self._load_model()
+        self.worker_thread_id: int | None = None
+        self._req_queue: queue.Queue[tuple[np.ndarray, tuple[float, float] | None, queue.SimpleQueue] | None] = (
+            queue.Queue()
+        )
+        self._worker_thread: threading.Thread | None = None
+        self._worker_broken: bool = False
+        self._start_or_fallback()
 
-    def _load_model(self) -> None:
+    def _start_or_fallback(self) -> None:
         if not self.model_path.exists():
             if self.allow_fallback:
                 self.backend_name = "motion_color_fallback"
@@ -77,10 +89,54 @@ class YoloCombatDetector:
                 return
             raise FileNotFoundError(f"未找到战斗 YOLO 权重文件：{self.model_path}")
 
+        init_done = threading.Event()
+        init_err: list[BaseException] = []
+
+        def _worker_main() -> None:
+            self.worker_thread_id = threading.get_ident()
+            try:
+                self._load_model_on_worker()
+            except BaseException as exc:
+                init_err.append(exc)
+                init_done.set()
+                return
+            init_done.set()
+            if self._model is None:
+                return
+            while True:
+                item = self._req_queue.get()
+                if item is None:
+                    break
+                frame_bgr, player_hint, reply_q = item
+                try:
+                    dets = self._predict_on_worker(frame_bgr, player_hint=player_hint)
+                    reply_q.put((dets, None))
+                except BaseException as exc:
+                    reply_q.put((None, exc))
+
+        t = threading.Thread(target=_worker_main, name="lt-yolo-cuda-worker", daemon=True)
+        self._worker_thread = t
+        t.start()
+        if not init_done.wait(timeout=45.0):
+            self._worker_broken = True
+            if not self.allow_fallback:
+                raise TimeoutError(f"加载战斗 YOLO 模型超时：{self.model_path}")
+            logger.warning("加载 YOLO 模型超过 45s，自动回退至光流+视觉检测器")
+            self._model = None
+            self.backend_name = "motion_color_fallback"
+            return
+        if init_err:
+            raise init_err[0]
+
+    def _load_model_on_worker(self) -> None:
         try:
             import torch
             from ultralytics import YOLO
 
+            try:
+                torch.set_num_threads(1)
+            except Exception:
+                pass
             self._device = "0" if torch.cuda.is_available() else "cpu"
             self._half = False
             self._model = YOLO(str(self.model_path))
@@ -96,7 +152,12 @@ class YoloCombatDetector:
             )
             gpu_tag = "cuda" if self._device != "cpu" else "cpu"
             self.backend_name = f"yolo11n_{gpu_tag}"
-            logger.info("已加载定制战斗 YOLO 模型：%s（backend=%s）", self.model_path, self.backend_name)
+            logger.info(
+                "已在独立常驻线程 (tid=%s) 加载定制战斗 YOLO 模型：%s（backend=%s）",
+                self.worker_thread_id,
+                self.model_path,
+                self.backend_name,
+            )
         except Exception as exc:
             if not self.allow_fallback:
                 raise
@@ -107,18 +168,12 @@ class YoloCombatDetector:
     def reset(self) -> None:
         self._fallback.reset()
 
-    def detect(
+    def _predict_on_worker(
         self,
         frame_bgr: np.ndarray,
         *,
         player_hint: tuple[float, float] | None = None,
-    ) -> tuple[list[Detection], float]:
-        """执行单帧推理，返回 `(detections, infer_ms)`。"""
-        t0 = time.perf_counter()
-        if self._model is None:
-            dets = self._fallback.detect_frame(frame_bgr, player_hint=player_hint)
-            return dets, (time.perf_counter() - t0) * 1000.0
-
+    ) -> list[Detection]:
         results = self._model.predict(
             frame_bgr,
             imgsz=self.imgsz,
@@ -167,5 +222,46 @@ class YoloCombatDetector:
                     and -32.0 <= (d.cy - py) <= 48.0
                 )
             ]
+        return dets
+
+    def detect(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        player_hint: tuple[float, float] | None = None,
+    ) -> tuple[list[Detection], float]:
+        """执行单帧推理，返回 `(detections, infer_ms)`。"""
+        t0 = time.perf_counter()
+        if (
+            self._model is None
+            or self._worker_broken
+            or self._worker_thread is None
+            or not self._worker_thread.is_alive()
+        ):
+            dets = self._fallback.detect_frame(frame_bgr, player_hint=player_hint)
+            return dets, (time.perf_counter() - t0) * 1000.0
+
+        reply_q: queue.SimpleQueue = queue.SimpleQueue()
+        self._req_queue.put((frame_bgr, player_hint, reply_q))
+        try:
+            dets, err = reply_q.get(timeout=self._infer_timeout_s)
+        except queue.Empty as exc:
+            self._worker_broken = True
+            if not self.allow_fallback:
+                raise TimeoutError(f"YOLO 单帧推理超过 {self._infer_timeout_s}s") from exc
+            logger.error("YOLO 推理工作线程超时 (>%.1fs)，自动降级至光流+视觉检测器", self._infer_timeout_s)
+            self.backend_name = "motion_color_fallback"
+            dets = self._fallback.detect_frame(frame_bgr, player_hint=player_hint)
+            return dets, (time.perf_counter() - t0) * 1000.0
+
+        if err is not None:
+            if not self.allow_fallback:
+                raise err
+            logger.error("YOLO 推理异常（%s），自动降级至光流+视觉检测器", err)
+            self._worker_broken = True
+            self.backend_name = "motion_color_fallback"
+            dets = self._fallback.detect_frame(frame_bgr, player_hint=player_hint)
+            return dets, (time.perf_counter() - t0) * 1000.0
+
         infer_ms = (time.perf_counter() - t0) * 1000.0
         return dets, infer_ms

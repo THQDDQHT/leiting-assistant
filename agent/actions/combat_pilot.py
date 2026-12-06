@@ -326,7 +326,7 @@ def _detect_and_handle_settlement(
     banner_texts, _ = ocr_region_texts(context, image, [80, 180, 560, 460])
     banner = "".join(banner_texts)
     result_kind: BattleResultKind | None = None
-    if any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "VICTORY")):
+    if any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "作恶成功", "VICTORY")):
         result_kind = "victory"
     elif has_defeat_message(banner):
         result_kind = "defeat"
@@ -340,7 +340,7 @@ def _detect_and_handle_settlement(
         pipeline_override={
             "Helper_OcrRegion": {
                 "recognition": "OCR",
-                "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回大厅|点击屏幕继续|点击继续",
+                "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意|点击空白",
                 "roi": [100, 660, 560, 560],
             }
         },

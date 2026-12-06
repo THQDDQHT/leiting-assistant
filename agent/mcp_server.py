@@ -479,6 +479,13 @@ class LeitingMcpRuntime:
             )
             merged_texts = "".join(texts)
             if not ok and not allow_diamond_spend and "复活机会" in merged_texts:
+                has_valid_revive_hdr = bool(re.search(r"本局还有[1-9]次复活机会", merged_texts.replace(" ", "")))
+                right_zone_has_cost = any(
+                    415 <= item["center"][0] <= 650
+                    and 605 <= item["center"][1] <= 700
+                    and re.search(r"\d|购买|钻石|元", item["text"])
+                    for item in items
+                )
                 if points == ((614, 558),):
                     ok = any(
                         item["text"] in ("X", "×") and 590 <= item["center"][0] <= 640
@@ -486,17 +493,18 @@ class LeitingMcpRuntime:
                     )
                 elif (
                     len(points) == 1
-                    and "本局还有4次复活机会" in merged_texts.replace(" ", "")
+                    and has_valid_revive_hdr
+                    and not right_zone_has_cost
                     and 441 <= points[0][0] <= 625
                     and 620 <= points[0][1] <= 690
                 ):
-                    # VIP 首次复活弹窗右侧为免广告免费「复活」按钮（无价格数字/钻石字样），放行免钻点击
+                    # VIP 首次复活弹窗右侧为免广告免费「复活」按钮（支持 4 次及逐星长阶 2/1 次模式，右侧严禁有数字/钻石字样）
                     ok = any(
                         441 <= item["center"][0] <= 625
                         and 620 <= item["center"][1] <= 690
                         and item["score"] >= 0.62
                         and re.search(r"复活$|免广告|观看广告|^免费$", item["text"].replace(" ", ""))
-                        and not re.search(r"\d|购买|钻石", item["text"])
+                        and not re.search(r"\d|购买|钻石|元", item["text"])
                         for item in items
                     )
                 elif (
@@ -505,10 +513,11 @@ class LeitingMcpRuntime:
                     and roi[0] >= 440
                     and (roi[0] + roi[2]) <= 640
                     and 615 <= roi[1] <= 665
-                    and "本局还有4次复活机会" in merged_texts.replace(" ", "")
+                    and has_valid_revive_hdr
+                    and not right_zone_has_cost
                 ):
                     free_hits = self._observer.recognize(frame, roi=roi, expected=pattern)
-                    if free_hits and not re.search(r"\d|购买|钻石", free_hits[0]["text"]):
+                    if free_hits and not re.search(r"\d|购买|钻石|元", free_hits[0]["text"]):
                         ok = True
             if (
                 not ok

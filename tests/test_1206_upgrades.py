@@ -257,7 +257,299 @@ def test_combat_hud_loading_tokens_include_matchmaking():
     assert classify_screen_phase(["寻找对手中..."]) == "loading"
     assert classify_screen_phase(["匹配对手"]) == "loading"
     assert classify_screen_phase(["TORCHZ", "Lv1", "VS", "棋子", "Lv2"]) == "combat"
+    assert classify_screen_phase(["TORCHZ", "Lv9", "player", "Lv13"]) == "combat"
+    assert classify_screen_phase(["战神之力", "自由匹配"]) == "lobby"
     assert identify_debuff_key("爆弹迟滞") == "爆弹CD"
+    assert identify_debuff_key("爆弾迟滞") == "爆弹CD"
     assert identify_debuff_key("畸变战机") == "战机变大"
+    assert identify_debuff_key("骑变战机") == "战机变大"
     assert identify_debuff_key("装甲敌机") == "小兵血量"
     assert identify_debuff_key("精神攻击") == "弹幕"
+    assert identify_debuff_key("量子熵减 对手量子护盾时间-1秒") == "护盾衰变"
+    assert identify_debuff_key("陨石频增 陨石发射间隔-2秒") == "陨石CD"
+    assert identify_debuff_key("导弹频增") == "导弹CD"
+    assert identify_debuff_key("弾幕滞留 弹幕移速-20%") == "弹幕滞留"
+
+
+def test_evil_arena_revenge_prefers_demon_pact_and_focuses_debuff_chain():
+    from agent.actions.evil_arena_director import choose_revenge_card
+
+    # 恶魔契约是核心高上限复仇方程（每击败2次BOSS恢复1次复活，上限3次），必为第一顺位
+    rev_cards = [
+        EquationCardCandidate(0, (15, 310, 225, 260), "量子爆弹 使用爆弹会激活10秒量子护盾", "purple"),
+        EquationCardCandidate(1, (247, 310, 225, 260), "残军首领 己方BOSS登场立即损失50%血量", "purple"),
+        EquationCardCandidate(2, (480, 310, 225, 260), "恶魔契约 复活次数归0，每击败2次BOSS恢复1次，上限3次", "purple"),
+    ]
+    chosen_rev, rev_key, _ = choose_revenge_card(rev_cards)
+    assert chosen_rev.index == 2 and rev_key == "恶魔契约"
+
+    # 无恶魔契约时，优先残军首领 > 高效暴走 > 医疗水晶
+    rev_cards2 = [
+        EquationCardCandidate(0, (15, 310, 225, 260), "医疗水晶 每拾取100个水晶恢复30%血量", "purple"),
+        EquationCardCandidate(1, (247, 310, 225, 260), "残军首领 己方BOSS登场立即损失50%血量", "purple"),
+        EquationCardCandidate(2, (480, 310, 225, 260), "高效暴走 基础武器等级+3 暴走时间+3秒", "purple"),
+    ]
+    chosen_rev2, rev_key2, _ = choose_revenge_card(rev_cards2)
+    assert chosen_rev2.index == 1 and rev_key2 == "残军首领"
+
+    # 聚焦锁链：已选 畸变战机(战机变大) + 暴走衰变 后，应秒选 量子熵减(护盾衰变) 冲磁力干扰，而不是跑去选新链一阶卡
+    p = EvilArenaEquationPlanner()
+    p.record_pick("战机变大")
+    p.record_pick("导弹")
+    p.record_pick("暴走衰变")
+    deb_cards = [
+        EquationCardCandidate(0, (15, 310, 225, 260), "重伤 对手生命值恢复效果-25%", "blue"),
+        EquationCardCandidate(1, (247, 310, 225, 260), "装甲敌机 对手的普通敌机血量+15%", "blue"),
+        EquationCardCandidate(2, (480, 310, 225, 260), "量子熵减 对手量子护盾时间-1秒", "blue"),
+    ]
+    chosen_deb, deb_key, _ = p.choose(deb_cards)
+    assert chosen_deb.index == 2 and deb_key == "护盾衰变"
+
+    # 实机回归（14:00:42 日志复现）：刚拿过 1 张爆弹迟滞时，遇到 [虚弱僚机, 弾幕滞留, 爆弹迟滞]，
+    # 必须优先拿 2 张即成神技「弹幕重复」的「弾幕滞留」，而非去追缺毒奶的 9 卡链「虚弱僚机」！
+    p2 = EvilArenaEquationPlanner()
+    p2.record_pick("爆弹CD")
+    deb_cards2 = [
+        EquationCardCandidate(0, (15, 310, 225, 260), "虚弱僚机 对手僚机攻击-25%", "purple"),
+        EquationCardCandidate(1, (247, 310, 225, 260), "弾幕滞留 弹幕移速-20%", "purple"),
+        EquationCardCandidate(2, (480, 310, 225, 260), "爆弹迟滞 对手爆弹冷却+20秒", "blue"),
+    ]
+    chosen_deb2, deb_key2, _ = p2.choose(deb_cards2)
+    assert chosen_deb2.index == 1 and deb_key2 == "弹幕滞留"
+
+    # 实机真实二阶卡名核验 & 防短词截胡未收录紫卡
+    assert identify_debuff_key("陨石潮 发射一排陨石") == "一排陨石"
+    assert identify_debuff_key("巨型首领 对手的BOSS血量+25%") == "BOSS血量"
+    assert identify_debuff_key("导弹 每20秒向对手发射2枚导") == "导弹"
+    assert identify_debuff_key("未知紫卡 使导弹分裂爆炸") == ""
+
+
+def test_star_tower_two_chance_free_revive_works_in_revive_and_mcp_guard(tmp_path):
+    from agent.core.revive import ReviveScreen, handle_revive
+
+    session = RuntimeSession()
+    # Exact OCR layout from maafw.log 12:19:12.836 in Star Tower
+    initial = ReviveScreen(
+        items=[
+            {"text": "本局还有2次复活机会", "center": (358, 554), "score": 0.999},
+            {"text": "复活", "center": (197, 656), "score": 0.999},
+            {"text": "20", "center": (252, 656), "score": 0.993},
+            {"text": "复活", "center": (512, 656), "score": 0.999},
+        ],
+        hud=False,
+    )
+    clicked: list[tuple[int, int]] = []
+    res = handle_revive(
+        session,
+        initial,
+        lambda: ReviveScreen(items=[], hud=True),
+        lambda pt: (clicked.append(pt) or True),
+        action_kind="star_tower_revive",
+        stopped=lambda: False,
+        allow_free=True,
+        allow_paid=False,
+    )
+    assert res.kind == "free_revive"
+    assert clicked == [(512, 656)]
+
+    # If right zone has a split price number (e.g. paid button on right), must NOT click free revive
+    bad_initial = ReviveScreen(
+        items=[
+            {"text": "本局还有1次复活机会", "center": (358, 554), "score": 0.999},
+            {"text": "复活", "center": (480, 656), "score": 0.999},
+            {"text": "40", "center": (535, 656), "score": 0.995},
+        ],
+        hud=False,
+    )
+    clicked_bad: list[tuple[int, int]] = []
+    res_bad = handle_revive(
+        session,
+        bad_initial,
+        lambda: ReviveScreen(items=[{"text": "挑战失败", "center": (360, 400), "score": 0.99}], hud=False),
+        lambda pt: (clicked_bad.append(pt) or True),
+        action_kind="star_tower_revive",
+        stopped=lambda: False,
+        allow_free=True,
+        allow_paid=False,
+    )
+    assert res_bad.kind == "declined"
+    assert clicked_bad == [(614, 558)]
+
+    # MCP atomic guard also allows 2-chance free revive on right while blocking left 20-dia
+    rt = LeitingMcpRuntime(project_root=tmp_path)
+    rt._controller = MagicMock()
+    rt._controller.post_click.return_value.wait.return_value.succeeded = True
+    rt._resource = MagicMock()
+    rt._tasker = MagicMock()
+    rt._observer.capture = MagicMock(return_value=MagicMock())
+    rt._observer.recognize = MagicMock(
+        return_value=[
+            {"text": "本局还有2次复活机会", "center": [358, 554], "score": 0.999},
+            {"text": "复活", "center": [197, 656], "score": 0.999},
+            {"text": "20", "center": [252, 656], "score": 0.993},
+            {"text": "复活", "center": [512, 656], "score": 0.999},
+        ]
+    )
+    assert rt._perform_input(((512, 656),), wait_ms=0)["ok"] is True
+    assert rt._perform_input(((197, 656),), wait_ms=0)["ok"] is False
+
+
+def test_panel_caches_controller_and_exp_synth_handles_split_ocr_boxes(monkeypatch):
+    # 1) Panel caches controller on context.__dict__ to avoid repeated context.tasker.controller IPC invalidation
+    access_count = {"n": 0}
+
+    class FakeTasker:
+        @property
+        def controller(self):
+            access_count["n"] += 1
+            ctrl = MagicMock()
+            ctrl.cached_image = np.zeros((1280, 720, 3), dtype=np.uint8)
+            return ctrl
+
+    class FakeCtx:
+        tasker = FakeTasker()
+
+    monkeypatch.setattr(daily_panel, "_collect_ocr_boxes", lambda *a, **kw: [])
+    ctx = FakeCtx()
+    p1 = daily_panel.Panel(ctx)
+    p2 = daily_panel.Panel(ctx)
+    assert access_count["n"] == 1
+    assert p1.controller is p2.controller
+
+    # 2) _has_synthesizable_exp_items returns None (not False) if an unparsed 合成数量 box exists alongside 合成数量：0
+    ctrl = MagicMock()
+    monkeypatch.setattr(
+        "agent.recognitions.diamond_price_reco.ocr_region_texts",
+        lambda *_a, **_kw: (["合成数量：0", "合成数量：", "2"], None),
+    )
+    assert warehouse_clean._has_synthesizable_exp_items(object(), ctrl) is None
+
+
+def test_rotating_events_waits_for_thunder_shop_open_and_delayed_reward(monkeypatch):
+    from agent.actions import rotating_events
+
+    frames = []
+    # 复现 16:21:21 真机时序：点击「免费」后第 1 帧 (0.65s) 仍在礼包列表，第 2 帧 (~1.3s+) 才弹出「恭喜获得」
+    for items in (
+        [(41, 128, 54, 24, "首页"), (485, 1128, 187, 62, "闯关模式")],
+        [(19, 526, 323, 23, "收集雷暴涡芯，参与【万钧狂雷】"), (550, 641, 60, 31, "免费")],
+        [(19, 526, 323, 23, "收集雷暴涡芯，参与【万钧狂雷】"), (550, 641, 60, 31, "免费")],
+        [(19, 526, 323, 23, "收集雷暴涡芯，参与【万钧狂雷】"), (550, 641, 60, 31, "免费")],
+        [(260, 220, 200, 50, "恭喜获得"), (310, 1050, 100, 50, "领取")],
+        [(19, 526, 323, 23, "收集雷暴涡芯，参与【万钧狂雷】"), (550, 641, 80, 31, "已售罄")],
+        [(19, 526, 323, 23, "收集雷暴涡芯，参与【万钧狂雷】"), (550, 641, 80, 31, "已售罄")],
+        [(135, 1097, 142, 52, "寻宝一次"), (450, 1097, 142, 52, "寻宝十次"), (345, 800, 50, 35, "×0")],
+    ):
+        p = object.__new__(daily_panel.Panel)
+        p.items = items
+        p.image = np.zeros((1280, 720, 3), dtype=np.uint8)
+        p.controller = MagicMock()
+        p.controller.post_click.return_value.wait.return_value.succeeded = True
+        frames.append(p)
+
+    idx = {"i": 0}
+
+    def fake_screen(_ctx, _delay=0.55):
+        out = frames[min(idx["i"], len(frames) - 1)]
+        idx["i"] += 1
+        return out
+
+    monkeypatch.setattr(rotating_events, "open_thunder_shop", lambda _p: True)
+    monkeypatch.setattr(rotating_events, "screen", fake_screen)
+    monkeypatch.setattr(rotating_events, "stop_requested", lambda: False)
+    granted, status, _ = rotating_events.event_shop(object(), frames[0])
+    assert granted == 2 and status == "免费档领取成功"
+
+
+def test_yolo_detector_pins_all_inferences_to_single_worker_thread(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from agent.combat.yolo_detector import YoloCombatDetector
+
+    fake_pt = tmp_path / "dummy_yolo.pt"
+    fake_pt.write_bytes(b"fake")
+
+    seen_tids: list[int] = []
+
+    class _FakeTensor:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr)
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+    class _FakeBoxes:
+        def __len__(self):
+            return 2
+
+        @property
+        def xyxy(self):
+            return _FakeTensor([[340.0, 960.0, 380.0, 1000.0], [350.0, 400.0, 370.0, 420.0]])
+
+        @property
+        def conf(self):
+            return _FakeTensor([0.95, 0.88])
+
+        @property
+        def cls(self):
+            return _FakeTensor([0, 1])
+
+    class _FakeResult:
+        boxes = _FakeBoxes()
+
+    class _FakeModel:
+        def predict(self, *_a, **_kw):
+            seen_tids.append(threading.get_ident())
+            return [_FakeResult()]
+
+    def fake_load(self):
+        seen_tids.append(threading.get_ident())
+        self._model = _FakeModel()
+        self.backend_name = "yolo11n_cuda"
+
+    monkeypatch.setattr(YoloCombatDetector, "_load_model_on_worker", fake_load)
+    det = YoloCombatDetector(model_path=fake_pt, allow_fallback=False)
+    assert det.worker_thread_id is not None
+    assert det.worker_thread_id != threading.get_ident()
+
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    def _call_from_transient_thread(_i: int):
+        dets, _ms = det.detect(frame, player_hint=(360.0, 980.0))
+        return threading.get_ident(), len(dets)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        caller_results = list(pool.map(_call_from_transient_thread, range(12)))
+
+    assert all(count == 2 for _, count in caller_results)
+    # 无论外部多少个瞬态回调线程调用 detect()，底层模型加载与全部 predict() 都在同一个常驻线程执行
+    assert len(set(seen_tids)) == 1
+    assert seen_tids[0] == det.worker_thread_id
+
+
+def test_thunder_chest_overlay_tap_and_close_when_vortex_zero():
+    from agent.actions import rotating_events
+
+    p = object.__new__(daily_panel.Panel)
+    p.items = [(133, 1094, 144, 54, "寻宝一次"), (442, 1093, 141, 57, "寻宝十次")]
+    p.image = np.full((1280, 720, 3), 6, dtype=np.uint8)
+    p.image[650:870, 210:510] = 120  # 暗底中央亮色风暴宝箱
+    clicks = []
+    p.controller = MagicMock()
+    p.controller.post_click.side_effect = lambda x, y: (clicks.append((x, y)) or MagicMock(wait=lambda: None))
+
+    assert rotating_events._tap_thunder_chest_if_present(p) is True
+    assert clicks == [(360, 760)]
+
+    # 正常亮顶栏页面绝不误点宝箱中心
+    p.image[10:55, 50:520] = 90
+    assert rotating_events._tap_thunder_chest_if_present(p) is False
+
+
+

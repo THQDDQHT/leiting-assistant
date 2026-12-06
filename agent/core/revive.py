@@ -92,13 +92,18 @@ def handle_revive(
         return ReviveResult("none", "未确认复活弹窗")
     price = PRICE_BY_REMAINING.get(title[0])
     reason = "游戏已进入第三档或更高档的复活"
-    if price is not None and allow_free and title[0] == 4:
+    right_zone_has_cost = any(
+        _in_region(other, 415, 605, 650, 700)
+        and bool(re.search(r"\d|购买|钻石|元", other["text"]))
+        for other in initial.items
+    )
+    if allow_free and title[0] >= 1 and not right_zone_has_cost:
         for item in initial.items:
             text = item["text"]
             if (
                 _in_region(item, 441, 620, 625, 690) and item["score"] >= .62
                 and re.search(r"复活$|免广告|观看广告|^免费$", text)
-                and not re.search(r"\d|购买|钻石", text)
+                and not re.search(r"\d|购买|钻石|元", text)
             ):
                 if stopped():
                     return ReviveResult("none", "任务已停止")

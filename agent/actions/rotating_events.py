@@ -26,8 +26,47 @@ def reward(context, page):
     return bool(button and page.click(button))
 
 
+def _tap_thunder_chest_if_present(page) -> bool:
+    """万钧狂雷点击「寻宝一次」后会先弹出暗底发光风暴宝箱遮罩，需点击中心开箱才会进入「恭喜获得」结算页。"""
+    img = getattr(page, "image", None)
+    if not isinstance(img, np.ndarray) or img.shape[:2] != (1280, 720):
+        return False
+    if not (page.find("寻宝一次", [73, 1060, 265, 108]) or page.find("寻宝十次", [392, 1060, 264, 108])):
+        return False
+    if page.find("恭喜获得|获得奖励", [115, 175, 493, 199]):
+        return False
+    if page.find("购买|前往获取|道具不足|确认|花费|钻石", [62, 400, 596, 460]):
+        return False
+    top_mean = float(img[10:55, 50:520].mean())
+    chest_mean = float(img[650:870, 210:510].mean())
+    if top_mean < 26.0 and chest_mean > 50.0:
+        page.controller.post_click(360, 760).wait()
+        return True
+    return False
+
+
+def _drain_reward_popups(context, page, max_steps: int = 6):
+    for _ in range(max_steps):
+        if stop_requested():
+            break
+        if _tap_thunder_chest_if_present(page):
+            page = screen(context, .85)
+            continue
+        if reward(context, page):
+            page = screen(context, .7)
+            continue
+        break
+    return page
+
+
 def open_thunder_shop(page):
     return page.click(page.find("惊雷入阵", [0, 505, 135, 126]))
+
+
+def _is_thunder_shop_open(page) -> bool:
+    return any("雷暴涡芯" in b[4] for b in page.within([0, 490, 561, 87])) or any(
+        "超值特惠" in b[4] for b in page.within([0, 540, 90, 620])
+    )
 
 
 def event_shop(context, page):
@@ -35,11 +74,22 @@ def event_shop(context, page):
     if not open_thunder_shop(page):
         return 0, "未开放", page
     claimed, status = 0, "免费档未识别"
-    for _ in range(6):
+    shop_opened = False
+    for _ in range(5):
         if stop_requested():
             break
-        page = screen(context)
-        if not any("雷暴涡芯" in b[4] for b in page.within([0, 490, 561, 87])):
+        page = screen(context, .65)
+        if _is_thunder_shop_open(page):
+            shop_opened = True
+            break
+    if not shop_opened:
+        return 0, status, page
+    for step in range(6):
+        if stop_requested():
+            break
+        if step > 0:
+            page = screen(context)
+        if not _is_thunder_shop_open(page):
             break
         free = page.find("免费|免费领取|每日免费", [465, 565, 245, 566])
         if free:
@@ -48,11 +98,26 @@ def event_shop(context, page):
             verify = screen(context)
             v_free = verify.find("免费|免费领取|每日免费", btn_roi)
             if v_free and verify.click(v_free):
-                after = screen(context, .8)
-                if reward(context, after):
-                    claimed, status = 2, "免费档领取成功"
-                elif after.find("已售罄", btn_roi):
-                    claimed, status = 2, "免费档由可领变为已售罄"
+                # 实机服务端返回「恭喜获得」约需 1.5~2.2s，必须轮询等待弹窗并点击「领取」消掉，防止残留遮挡后续流程
+                saw_sold_out = False
+                sold_out_frames = 0
+                for _ in range(6):
+                    if stop_requested():
+                        break
+                    after = screen(context, .65)
+                    if reward(context, after):
+                        claimed, status = 2, "免费档领取成功"
+                        break
+                    if after.find("已售罄", btn_roi):
+                        saw_sold_out = True
+                        sold_out_frames += 1
+                        if sold_out_frames >= 3:
+                            claimed, status = 2, "免费档由可领变为已售罄"
+                            page = after
+                            break
+                else:
+                    if saw_sold_out:
+                        claimed, status = 2, "免费档由可领变为已售罄"
                 break
         if any(b[4].strip() == "已售罄" for b in page.within([465, 565, 245, 566])) or any(
             re.fullmatch(r"每日限量[：:]\s*0", b[4].strip()) for b in page.within([455, 565, 250, 566])
@@ -60,12 +125,17 @@ def event_shop(context, page):
             status = "每日免费档已售罄"
             break
         page.controller.post_swipe(392, 1130, 392, 640, 490).wait()
-    page = screen(context)
-    if any("雷暴涡芯" in b[4] for b in page.within([0, 490, 561, 87])):
+    page = _drain_reward_popups(context, screen(context))
+    if _is_thunder_shop_open(page):
         page.controller.post_click(650, 504).wait()
-    page = screen(context, 1.2)
+    page = _drain_reward_popups(context, screen(context, 1.1))
     for _ in range(8):
-        if stop_requested() or vortex_count(page) is not None:
+        if stop_requested():
+            break
+        if reward(context, page):
+            page = screen(context, .65)
+            continue
+        if vortex_count(page) is not None:
             break
         page = screen(context, .7)
     return claimed, status, page
@@ -97,26 +167,37 @@ def run_thunder(context, page, metrics):
     for _ in range(max_draws):
         if stop_requested() or count is None or count <= 0:
             break
-        verify = screen(context)
+        verify = _drain_reward_popups(context, screen(context))
         rem_before = _thunder_daily_remaining(verify)
         if vortex_count(verify) != count or not verify.click(verify.find("寻宝一次", [73, 1060, 265, 108])):
             break
         new = None
-        for _ in range(6):
-            after = screen(context, .8)
+        reward_claimed = False
+        settled_streak = 0
+        for _ in range(10):
+            after = screen(context, .75)
+            if _tap_thunder_chest_if_present(after):
+                continue
             if reward(context, after):
+                reward_claimed = True
                 continue
             new = vortex_count(after)
             rem_after = _thunder_daily_remaining(after)
             if new == count - 1:
-                used += 1
-                count = new
-                break
+                settled_streak += 1
+                if reward_claimed or settled_streak >= 2:
+                    used += 1
+                    count = new
+                    break
+                continue
             if count == 1 and new is None and rem_before is not None and rem_after == rem_before - 1:
-                used += 1
-                count = 0
-                new = 0
-                break
+                settled_streak += 1
+                if reward_claimed or settled_streak >= 2:
+                    used += 1
+                    count = 0
+                    new = 0
+                    break
+                continue
             # Do not open the store to replenish event currency.
             if after.find("购买|前往获取|道具不足", [62, 440, 596, 410]):
                 break
@@ -125,13 +206,12 @@ def run_thunder(context, page, metrics):
         if new is None or new != count:
             break
     metrics.update({"雷暴涡芯免费领取": granted, "雷暴涡芯实际使用": used, "万钧狂雷可用道具": count})
-    page=screen(context)
-    if vortex_count(page) is not None:
-        page.controller.post_click(667,111).wait()
     for _ in range(6):
-        page=screen(context)
-        if page.find("闯关模式",[380,1060,330,185]):
+        page = _drain_reward_popups(context, screen(context))
+        if page.find("闯关模式", [380, 1060, 330, 185]):
             break
+        if page.find("寻宝一次", [73, 1060, 265, 108]) or page.find("寻宝十次", [392, 1060, 264, 108]):
+            page.controller.post_click(667, 111).wait()
     return page
 
 
@@ -155,7 +235,21 @@ def run_starmap(context, page, metrics):
         page=screen(context)
         if page.find("点击光点可查看任务",[369,320,304,111]):
             break
+    # 游戏默认打开当天所在藏宝图（如第 3 页），先左翻回第 1 页再顺次向右核查全部已解锁页
+    for _ in range(4):
+        if stop_requested():
+            break
+        cur = screen(context, .35)
+        if not cur.find("点击光点可查看任务", [369, 320, 304, 111]):
+            break
+        dots = cur.image[1066:1081, 304:416].astype(int)
+        b, g, r = dots.transpose(2, 0, 1)
+        _, xs = np.where((r > 200) & (g > 140) & (r - b > 95))
+        if xs.size < 5 or round(float(np.median(xs)) / 21) <= 0:
+            break
+        cur.controller.post_click(32, 738).wait()
     visited=set()
+    reached_end=False
     for _ in range(5):
         if stop_requested():
             break
@@ -170,9 +264,12 @@ def run_starmap(context, page, metrics):
             break
         idx=round(float(np.median(xs))/21)
         if idx in visited:
+            reached_end=True
             break
         visited.add(idx)
         pages+=1
+        if idx >= 4 or any(("解锁此藏宝图" in b[4] or "领取上一张" in b[4]) for b in page.within([120, 650, 480, 120])):
+            reached_end=True
         for x,y in map_points(page.image):
             if stop_requested():
                 break
@@ -185,12 +282,18 @@ def run_starmap(context, page, metrics):
                 receipts+=1
             elif current.find("已领取|前往",[330,797,302,355]):
                 current.controller.post_click(339,540).wait()
+        if idx >= 4:
+            break
         page=screen(context)
         page.controller.post_click(688,738).wait()
-    page=screen(context)
-    if page.find("点击光点可查看任务",[369,320,304,111]):
-        page.click(page.find("返回",[538,1151,178,129]))
+    for _ in range(3):
+        page=screen(context, .45)
+        if not page.find("点击光点可查看任务",[369,320,304,111]):
+            break
+        if not page.click(page.find("返回",[538,1151,178,129])):
+            page.controller.post_click(360, 1245).wait()
     metrics["星空藏宝图已查页数"]=pages
+    metrics["星空藏宝图已查完"]=bool(pages >= 5 or (pages >= 1 and reached_end))
     metrics["星图奖励回执"]=receipts
 
 
@@ -216,10 +319,11 @@ def run_events(context):
     page=run_thunder(context,page,metrics)
     if not stop_requested():
         run_starmap(context,page,metrics)
+    starmap_ok = bool(metrics.get("星空藏宝图") == "未开放" or metrics.get("星空藏宝图已查页数") == 5 or metrics.get("星空藏宝图已查完"))
     done=(metrics.get("惊雷入阵") in ("未开放","每日免费档已售罄","免费档领取成功","免费档由可领变为已售罄")
           and (metrics.get("惊雷入阵")=="未开放" or metrics.get("万钧狂雷可用道具")==0 or
                (metrics.get("雷暴涡芯免费领取",0)>0 and metrics.get("雷暴涡芯实际使用")==metrics.get("雷暴涡芯免费领取")))
-          and (metrics.get("星空藏宝图")=="未开放" or metrics.get("星空藏宝图已查页数")==5))
+          and starmap_ok)
     SESSION.update_task_evidence(TASK,status="completed" if done else "incomplete",metrics=metrics,
                                  message="本期免费活动核查完毕" if done else "部分活动回执有待核实")
     return True

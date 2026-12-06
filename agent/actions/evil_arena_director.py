@@ -47,48 +47,55 @@ DEBUFF_RECIPE_CHAINS: tuple[DebuffRecipeChain, ...] = (
         ultimate="磁力干扰",
         tier2={"暴走衰变": 2, "护盾衰变": 2},
         tier1={"战机变大": 1, "导弹": 1},
-        priority=100,
+        priority=108,
     ),
     DebuffRecipeChain(
-        name="错误进化流",
-        ultimate="错误进化",
-        tier2={"毒奶": 2, "副武器减攻击": 3},
-        tier1={"重伤": 1, "爆弹CD": 1},
-        priority=95,
-    ),
-    DebuffRecipeChain(
-        name="静滞打击流",
-        ultimate="静滞打击",
-        tier2={"毒奶": 2, "战机减攻击": 3},
-        tier1={"重伤": 1, "爆弹CD": 1, "弹幕": 1},
-        priority=92,
-    ),
-    DebuffRecipeChain(
-        name="引擎过载流",
-        ultimate="引擎过载",
-        tier2={"毒奶": 2, "僚机减攻击": 3},
-        tier1={"重伤": 1, "爆弹CD": 1, "激光": 1},
-        priority=90,
+        name="弹幕重复神技",
+        ultimate="弹幕重复",
+        tier2={"弹幕滞留": 2},
+        tier1={},
+        priority=104,
     ),
     DebuffRecipeChain(
         name="彗星陨石流",
         ultimate="彗星",
         tier2={"一排陨石": 1, "陨石分裂": 1},
         tier1={"陨石": 1, "陨石数量": 2, "陨石血量": 2, "陨石CD": 1},
-        priority=88,
-    ),
-    DebuffRecipeChain(
-        name="精准制导流",
-        ultimate="精准制导",
-        tier2={"横向导弹": 2, "导弹追踪": 1},
-        tier1={"导弹": 1, "导弹数量": 2, "导弹CD": 2},
-        priority=82,
+        priority=100,
     ),
     DebuffRecipeChain(
         name="终极魔神流",
         ultimate="终极魔神",
         tier2={"BOSS血量": 3, "暴走衰变": 2},
         tier1={"小兵血量": 2, "陨石": 1, "战机变大": 1},
+        priority=96,
+    ),
+    DebuffRecipeChain(
+        name="精准制导流",
+        ultimate="精准制导",
+        tier2={"横向导弹": 2, "导弹追踪": 1},
+        tier1={"导弹": 1, "导弹数量": 2, "导弹CD": 2},
+        priority=88,
+    ),
+    DebuffRecipeChain(
+        name="错误进化流",
+        ultimate="错误进化",
+        tier2={"毒奶": 2, "副武器减攻击": 3},
+        tier1={"重伤": 1, "爆弹CD": 1},
+        priority=83,
+    ),
+    DebuffRecipeChain(
+        name="静滞打击流",
+        ultimate="静滞打击",
+        tier2={"毒奶": 2, "战机减攻击": 3},
+        tier1={"重伤": 1, "爆弹CD": 1, "弹幕": 1},
+        priority=80,
+    ),
+    DebuffRecipeChain(
+        name="引擎过载流",
+        ultimate="引擎过载",
+        tier2={"毒奶": 2, "僚机减攻击": 3},
+        tier1={"重伤": 1, "爆弹CD": 1, "激光": 1},
         priority=78,
     ),
     DebuffRecipeChain(
@@ -96,7 +103,7 @@ DEBUFF_RECIPE_CHAINS: tuple[DebuffRecipeChain, ...] = (
         ultimate="激光生死门",
         tier2={"激光长度": 2, "激光速度": 2},
         tier1={"激光": 1, "激光伤害": 2, "激光数量": 2, "激光CD": 1},
-        priority=74,
+        priority=75,
     ),
     DebuffRecipeChain(
         name="暗黑再现流",
@@ -107,7 +114,7 @@ DEBUFF_RECIPE_CHAINS: tuple[DebuffRecipeChain, ...] = (
     ),
 )
 
-# 别名归一化（兼容游戏实测文案与 OCR 大小写/同义词差异）
+# 别名归一化（基于 2026-12-06 实机全员恶人 maafw.log 抓取的真实卡名 + 描述关键词 + OCR 异体字）
 DEBUFF_ALIASES: dict[str, tuple[str, ...]] = {
     "磁力干扰": ("磁力干扰",),
     "错误进化": ("错误进化", "暴走扣血"),
@@ -118,40 +125,82 @@ DEBUFF_ALIASES: dict[str, tuple[str, ...]] = {
     "终极魔神": ("终极魔神",),
     "激光生死门": ("激光生死门", "生死门"),
     "暗黑再现": ("暗黑再现",),
-    "暴走衰变": ("暴走衰变",),
-    "护盾衰变": ("护盾衰变",),
-    "毒奶": ("毒奶",),
-    "副武器减攻击": ("副武器减攻击", "副武器降攻", "副武减攻"),
-    "战机减攻击": ("战机减攻击", "战机降攻"),
-    "僚机减攻击": ("僚机减攻击", "僚机降攻"),
-    "一排陨石": ("一排陨石",),
-    "陨石分裂": ("陨石分裂",),
-    "横向导弹": ("横向导弹",),
-    "导弹追踪": ("导弹追踪",),
-    "BOSS血量": ("boss血量", "BOSS血量", "首领血量"),
-    "激光长度": ("激光长度",),
-    "激光速度": ("激光速度",),
+    "弹幕重复": ("弹幕重复", "重复一轮", "额外重复"),
+    "暴走衰变": ("暴走衰变", "暴走时间-"),
+    "护盾衰变": ("护盾衰变", "量子熵减", "量子护盾时间"),
+    "毒奶": ("毒奶", "腐化", "污染水晶", "恢复变为", "恢复生命时扣", "治疗反噬", "反向恢复"),
+    "副武器减攻击": ("副武器减攻击", "副武器降攻", "副武减攻", "副武器攻击", "虚弱副武器"),
+    "战机减攻击": ("战机减攻击", "战机降攻", "战机攻击", "虚弱战机"),
+    "僚机减攻击": ("僚机减攻击", "僚机降攻", "僚机攻击", "虚弱僚机"),
+    "一排陨石": ("一排陨石", "陨石潮", "发射一排陨石"),
+    "陨石分裂": ("陨石分裂", "被摧毁后会分裂", "摧毁后会分裂"),
+    "横向导弹": ("横向导弹", "两侧发射导弹", "横向发射"),
+    "导弹追踪": ("导弹追踪", "追踪导弹", "制导导弹"),
+    "BOSS血量": ("巨型首领", "装甲首领", "对手的boss血量", "boss血量", "首领血量"),
+    "激光长度": ("激光长度", "激光延长", "超长激光"),
+    "激光速度": ("激光速度", "激光加速", "极速激光"),
     "黑暗侵扰": ("黑暗侵扰",),
-    "战机变大": ("战机变大", "战机放大", "体积变大", "畸变战机"),
-    "重伤": ("重伤",),
-    "爆弹CD": ("爆弹cd", "爆弹冷却", "炸弹冷却", "爆弹迟滞"),
-    "导弹CD": ("导弹冷却", "导弹cd"),
-    "导弹数量": ("导弹数量",),
-    "陨石CD": ("陨石cd", "陨石冷却"),
-    "陨石数量": ("陨石数量",),
-    "陨石血量": ("陨石血量",),
-    "激光CD": ("激光cd", "激光冷却"),
-    "激光伤害": ("激光伤害",),
-    "激光数量": ("激光数量",),
-    "小兵血量": ("小兵血量", "敌机血量", "装甲敌机"),
+    "战机变大": ("战机变大", "战机放大", "体积变大", "畸变战机", "骑变战机", "琦变战机", "奇变战机", "使对手战机放"),
+    "重伤": ("重伤", "生命值恢复效果"),
+    "爆弹CD": ("爆弹cd", "爆弹冷却", "炸弹冷却", "爆弹迟滞", "爆弾迟滞"),
+    "导弹CD": ("导弹冷却", "导弹cd", "导弹频增", "导弹发射间隔"),
+    "导弹数量": ("导弹数量", "导弹群"),
+    "陨石CD": ("陨石cd", "陨石冷却", "陨石频增", "陨石发射间隔", "陨发射间隔"),
+    "陨石数量": ("陨石数量", "陨石群"),
+    "陨石血量": ("陨石血量", "陨石装甲"),
+    "激光CD": ("激光cd", "激光冷却", "激光频增", "激光发射间隔"),
+    "激光伤害": ("激光伤害", "激光强化", "强能激光"),
+    "激光数量": ("激光数量", "激光群"),
+    "小兵血量": ("小兵血量", "敌机血量", "装甲敌机", "普通敌机血量"),
     "黑磁力": ("黑磁力",),
     "黑水晶": ("黑水晶",),
-    "弹幕重复": ("弹幕重复", "重复一轮"),
-    "弹幕": ("弹幕", "精神攻击"),
-    "导弹": ("导弹",),
-    "陨石": ("陨石",),
-    "激光": ("激光",),
+    "弹幕滞留": ("弹幕滞留", "弾幕滞留", "弹幕迟滞", "弹幕移速"),
+    "弹幕": ("精神攻击", "弹幕群", "弾幕群", "向对手发射3条"),
+    "导弹": ("导弹每20秒", "向对手发射2枚", "向对发射2枚"),
+    "陨石": ("陨石每15秒", "向对手发射2颗", "向对发射2颗"),
+    "激光": ("激光每15秒", "向对手发射2道", "向对发射2道"),
 }
+
+# 复仇方程（「选择复仇方程」，复活后三选一强力反击增益）优先级表：
+# 恶魔契约（每击败2次BOSS恢复1次复活，上限3次）是高上限核心翻盘神卡，排 T0 第一顺位；
+# 残军首领（BOSS登场掉50%血）与恶魔契约绝配，排 T0 第二顺位；其次高效暴走/医疗水晶/龙套克星。
+REVENGE_EQUATION_RULES: tuple[tuple[str, tuple[str, ...], int, str], ...] = (
+    ("恶魔契约", ("恶魔契约", "每击败2次boss", "败2次boss", "上限3次", "复活次数归0"), 1000, "T0核心：恶魔契约（击杀BOSS刷复活）"),
+    ("残军首领", ("残军首领", "损失50%血量", "boss登场"), 930, "T0强推：残军首领（BOSS半血登场）"),
+    ("高效暴走", ("高效暴走", "基础武器等级", "暴走时间+"), 860, "T1强攻：高效暴走"),
+    ("医疗水晶", ("医疗水晶", "拾取100个水晶", "恢复30%血量"), 800, "T1续航：医疗水晶"),
+    ("龙套克星", ("龙套克星", "对普通敌机伤害"), 740, "T1速升：龙套克星"),
+    ("量子爆弹", ("量子爆弹", "量子爆弾", "10秒量子护盾", "爆弹会激活10秒"), 660, "T2保命：量子爆弹"),
+    ("武器升级", ("武器升级",), 640, "T2火力：武器升级"),
+    ("陨石克星", ("陨石克星", "对所有陨石伤害"), 620, "T2清障：陨石克星"),
+    ("隐形战机", ("隐形战机", "不再被导弹跟踪"), 580, "T2防导：隐形战机"),
+)
+
+
+def identify_revenge_key(text: str) -> tuple[str, int, str]:
+    cleaned = re.sub(r"\s+", "", text or "").lower()
+    if not cleaned:
+        return ("", 0, "")
+    for canon, aliases, score, reason in REVENGE_EQUATION_RULES:
+        if any(a.lower() in cleaned for a in aliases):
+            return (canon, score, reason)
+    return ("", 0, "")
+
+
+def choose_revenge_card(candidates: Sequence[EquationCardCandidate]) -> tuple[EquationCardCandidate, str, str]:
+    if not candidates:
+        raise ValueError("复仇方程候选卡不能为空")
+    scored: list[tuple[tuple[int, int, int], str, str, EquationCardCandidate]] = []
+    for c in candidates:
+        key, base_score, reason = identify_revenge_key(c.text)
+        qual = QUALITY_RANK.get(c.quality, 0) * 15
+        total = base_score + qual
+        if not key:
+            reason = f"未收录复仇方程({c.text[:14] or c.quality})"
+        scored.append(((total, len(c.text.strip()), -c.index), key or "复仇方程", reason, c))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _, key, reason, chosen = scored[0]
+    return chosen, key, reason
 
 # 按关键词长度降序匹配，避免「导弹数量」被「导弹」截胡、「陨石分裂」被「陨石」截胡
 _SORTED_CANONICAL_PATTERNS: list[tuple[str, str]] = sorted(
@@ -162,13 +211,21 @@ _SORTED_CANONICAL_PATTERNS: list[tuple[str, str]] = sorted(
 
 
 def identify_debuff_key(text: str) -> str:
-    """将卡牌 OCR 文本归一化为标准 debuff 组件键。"""
+    """将卡牌 OCR 文本归一化为标准 debuff 组件键。
+
+    注意：对基础召唤词（「导弹/陨石/激光/弹幕」）严格限制为整词或基础发射句式，
+    防止未收录高阶紫/金卡因描述中提到「陨石/导弹/激光」被误判为已满的一阶卡！
+    """
     cleaned = re.sub(r"\s+", "", text or "").lower()
     if not cleaned:
         return ""
     for alias, canon in _SORTED_CANONICAL_PATTERNS:
         if alias in cleaned:
             return canon
+    if cleaned in ("导弹", "陨石", "激光", "弹幕"):
+        return cleaned
+    if m := re.match(r"^\d*(导弹|陨石|激光)每\d+秒", cleaned):
+        return m.group(1)
     return ""
 
 
@@ -197,50 +254,60 @@ class EvilArenaEquationPlanner:
     def _chain_progress(self, chain: DebuffRecipeChain) -> int:
         score = 0
         for comp, req in chain.tier2.items():
-            score += min(self.picked.get(comp, 0), req) * 45
+            score += min(self.picked.get(comp, 0), req) * 90
         for comp, req in chain.tier1.items():
-            score += min(self.picked.get(comp, 0), req) * 18
+            score += min(self.picked.get(comp, 0), req) * 40
         return score
 
     def score_candidate(self, card: EquationCardCandidate) -> tuple[int, str, str]:
-        """返回 (分值, 识别键, 理由)。"""
+        """返回 (分值, 识别键, 理由)。按合成链完成度比例聚焦加权，并给短合成链（如 2 卡弹幕重复、6 卡磁力干扰）紧凑度加成。"""
         key = identify_debuff_key(card.text)
         qual_bonus = QUALITY_RANK.get(card.quality, 0) * 12
         if not key:
-            return (qual_bonus, "", f"按品质回退({card.quality})")
+            # 未收录的高品质紫/金卡给予保底权重，避免输给已满上限的一阶重复卡（25分）
+            rarity_fallback = 520 if card.quality == "gold" else (240 if card.quality == "purple" else 0)
+            return (rarity_fallback + qual_bonus, "", f"未收录词条回退({card.text[:16] or card.quality})")
 
         best_score = qual_bonus
         best_reason = f"通用干扰({key})"
 
-        # 特殊强力通用词条加分（如弹幕重复一轮）
+        # 神级非终极方程：弹幕重复一轮（全召唤物双倍，必拿）
         if key == "弹幕重复":
-            best_score = max(best_score, 420 + qual_bonus)
-            best_reason = "高优干扰：弹幕重复"
+            best_score = max(best_score, 1480 + qual_bonus)
+            best_reason = "神级方程：弹幕重复（全召唤物双倍）"
 
         have = self.picked.get(key, 0)
         for chain in DEBUFF_RECIPE_CHAINS:
             prog = self._chain_progress(chain)
+            total_req = sum(chain.tier1.values()) + sum(chain.tier2.values())
+            done_req = sum(min(self.picked.get(c, 0), r) for c, r in chain.tier1.items()) + sum(
+                min(self.picked.get(c, 0), r) for c, r in chain.tier2.items()
+            )
+            ratio = (done_req / total_req) if total_req > 0 else 0.0
+            focus_bonus = (int(round(260 * ratio)) + (120 if done_req >= 2 else 0)) if done_req > 0 else 0
+            compact_bonus = max(0, (8 - total_req) * 22) if total_req > 0 else 0
+
             if key == chain.ultimate:
-                s = 1200 + chain.priority + qual_bonus
+                s = 1550 + chain.priority + prog + qual_bonus
                 if s > best_score:
                     best_score = s
                     best_reason = f"终极方程成型：{chain.ultimate}"
             elif key in chain.tier2:
                 req = chain.tier2[key]
                 if have < req:
-                    s = 540 + chain.priority + prog + qual_bonus
+                    s = 680 + chain.priority + prog + focus_bonus + compact_bonus + qual_bonus
                     if s > best_score:
                         best_score = s
                         best_reason = f"补齐{chain.name}二阶前置：{key}({have + 1}/{req})"
                 else:
-                    s = 40 + qual_bonus
+                    s = 45 + qual_bonus
                     if s > best_score:
                         best_score = s
                         best_reason = f"{key}已满前置，保留备选"
             elif key in chain.tier1:
                 req = chain.tier1[key]
                 if have < req:
-                    s = 260 + chain.priority + prog + qual_bonus
+                    s = 300 + chain.priority + prog + focus_bonus + compact_bonus + qual_bonus
                     if s > best_score:
                         best_score = s
                         best_reason = f"补齐{chain.name}一阶前置：{key}({have + 1}/{req})"
@@ -258,7 +325,8 @@ class EvilArenaEquationPlanner:
         non_empty = [c for c in candidates if c.text.strip() or c.quality != "unknown"]
         pool = non_empty if non_empty else list(candidates)
         scored = [(self.score_candidate(c), c) for c in pool]
-        scored.sort(key=lambda item: (item[0][0], -abs(item[1].index - 1)), reverse=True)
+        # 按评分降序 -> 文本丰富度降序 -> 卡位左到右自然序（不再固定偏中间卡位 1）
+        scored.sort(key=lambda item: (item[0][0], len(item[1].text.strip()), -item[1].index), reverse=True)
         (_, key, reason), chosen = scored[0]
         return chosen, key, reason
 
@@ -270,69 +338,46 @@ def try_pick_evil_arena_card(
     planner: EvilArenaEquationPlanner,
     drag: Any = None,
 ) -> bool:
-    """识别并选择「全员恶人」局内 debuff 方程三选一弹窗（兼容标题命中与无标题三卡内容直识）。"""
-    header_texts, _ = ocr_region_texts(context, image, [70, 145, 580, 200])
-    merged = "".join(header_texts).replace(" ", "")
-    header_matched = any(
-        tok in merged
+    """识别并选择「全员恶人」局内三选一弹窗：
+
+    - 实机顶部标题位于 [100, 15, 520, 130]：
+      1) 「选择复仇方程」（复活后强力增益，优先恶魔契约/残军首领/高效暴走/医疗水晶）
+      2) 「给对手使坏」（恶行 debuff 方程合成，含剩余可选次数）
+    - 交互严格两步：先等进场动画稳态再读三卡 -> 点卡面 (cx, 440) -> 严格点正下方对应列「选择」按钮 (y≈686)。
+    """
+    top_hdr_texts, _ = ocr_region_texts(context, image, [100, 15, 520, 130])
+    top_merged = "".join(top_hdr_texts).replace(" ", "")
+    is_revenge = any(tok in top_merged for tok in ("选择复仇方程", "复仇方程"))
+    is_debuff_hdr = any(
+        tok in top_merged
         for tok in (
+            "给对手使坏",
             "选择恶行",
             "恶行方程",
             "选择方程",
-            "选择增益",
-            "选择减益",
+            "选择干扰",
             "干扰方程",
             "施加恶行",
-            "选择干扰",
-            "选择效果",
-            "选择强化",
-            "三选一",
-            "施加给对手",
-            "恶人技能",
+            "剩余可选次数",
         )
     )
 
-    # 实机校准（2026-12-06 maafw.log）：全员恶人局内三选一卡牌位于 y≈310..570
-    # 卡名 y≈365，描述 y≈476..525；点击中心必须落在卡面 y≈440（y=625 位于卡面下方空白处！）
+    # 实机校准（2026-12-06 maafw.log）：三张卡位于 y≈310..570，卡名 y≈365，描述 y≈476..525，点击中心 y=440
     card_rois = [[15, 310, 225, 260], [247, 310, 225, 260], [480, 310, 225, 260]]
-    candidates: list[EquationCardCandidate] = []
-    if header_matched:
-        if drag is not None:
-            drag.release_all()
-        for idx, roi in enumerate(card_rois):
-            x, y, w, h = roi
-            texts, _ = ocr_region_texts(context, image, roi)
-            crop = image[y : y + h, x : x + w] if isinstance(image, np.ndarray) else None
-            quality = estimate_card_quality_bgr(crop) if crop is not None else "unknown"
-            candidates.append(
-                EquationCardCandidate(
-                    index=idx,
-                    roi=(x, y, w, h),
-                    text="".join(texts),
-                    quality=quality,
-                )
-            )
-    else:
-        # 兜底：若游戏使用美术字标题导致标题未命中，单次扫三卡区 [15, 310, 690, 270]；
-        # 仅当识别到至少 2 张已知 debuff 配方词条卡时才触发选卡，避免误触战斗画面！
-        boxes = _collect_ocr_boxes(context, image, "", [15, 310, 690, 270])
-        if not boxes:
-            return False
+
+    def _read_three_cards(frame: Any) -> list[EquationCardCandidate]:
+        boxes = _collect_ocr_boxes(context, frame, "", [15, 310, 690, 270])
         buckets: list[list[str]] = [[], [], []]
         for bx, _by, bw, _bh, btxt in boxes:
             cx_box = bx + bw // 2
             col = 0 if cx_box < 245 else (1 if cx_box < 475 else 2)
             buckets[col].append(btxt)
-        matched_cols = sum(1 for b in buckets if identify_debuff_key("".join(b)))
-        if matched_cols < 2:
-            return False
-        if drag is not None:
-            drag.release_all()
+        out: list[EquationCardCandidate] = []
         for idx, roi in enumerate(card_rois):
             x, y, w, h = roi
-            crop = image[y : y + h, x : x + w] if isinstance(image, np.ndarray) else None
+            crop = frame[y : y + h, x : x + w] if isinstance(frame, np.ndarray) else None
             quality = estimate_card_quality_bgr(crop) if crop is not None else "unknown"
-            candidates.append(
+            out.append(
                 EquationCardCandidate(
                     index=idx,
                     roi=(x, y, w, h),
@@ -340,59 +385,126 @@ def try_pick_evil_arena_card(
                     quality=quality,
                 )
             )
+        return out
 
-    if not any(c.text for c in candidates):
+    if not is_revenge and not is_debuff_hdr:
+        # 若顶部明确为 PVP 激战 HUD（VS / Lv / 得分），绝不对战场弹幕区跑三卡 OCR（避免拖慢避弹帧率）
+        if any(hud_tok in top_merged for hud_tok in ("VS", "vs", "Lv", "LV", "得分")):
+            return False
+        # 仅在非激战 HUD 且标题偶发漏字时，单次扫卡区确认至少 2 列命中已知复仇/恶行卡词条
+        probe_cards = _read_three_cards(image)
+        rev_hits = sum(1 for c in probe_cards if identify_revenge_key(c.text)[0])
+        deb_hits = sum(1 for c in probe_cards if identify_debuff_key(c.text))
+        if rev_hits >= 2:
+            is_revenge = True
+        elif deb_hits >= 2:
+            is_debuff_hdr = True
+        else:
+            return False
+
+    if drag is not None:
+        drag.release_all()
+
+    # 关键防抖：刚切出选卡界面或连选切换时等待 0.28s 让三张卡滑入落定，再重新截屏读取清晰卡面
+    time.sleep(0.28)
+    controller.post_screencap().wait()
+    stable_img = controller.cached_image
+    # 二次核对顶部标题（避免正好处于从「选择复仇方程」切到「给对手使坏」的过渡帧！）
+    stable_hdr, _ = ocr_region_texts(context, stable_img, [100, 15, 520, 130])
+    stable_hdr_merged = "".join(stable_hdr).replace(" ", "")
+    if any(tok in stable_hdr_merged for tok in ("选择复仇方程", "复仇方程")):
+        is_revenge = True
+    elif any(tok in stable_hdr_merged for tok in ("给对手使坏", "选择恶行", "恶行方程")):
+        is_revenge = False
+
+    candidates = _read_three_cards(stable_img)
+    # 至少 2 张卡面有有效文本，避免最后一张卡收起动画残影被重复计次
+    if sum(1 for c in candidates if c.text.strip()) < 2:
         return False
 
-    chosen, key, reason = planner.choose(candidates)
+    if is_revenge:
+        chosen, key, reason = choose_revenge_card(candidates)
+        kind_tag = "复仇方程"
+    else:
+        chosen, key, reason = planner.choose(candidates)
+        kind_tag = "恶行debuff"
+
     cx = chosen.roi[0] + chosen.roi[2] // 2
     cy = chosen.roi[1] + chosen.roi[3] // 2
-    before_tokens = {c.text.strip() for c in candidates if c.text.strip()}
     before_joined = "".join(c.text for c in candidates)
-    controller.post_click(cx, cy).wait()
-    time.sleep(0.55)
+    card_brief = " | ".join(f"[{c.index}]{c.text[:14]}" for c in candidates)
 
+    # 第一步：点击目标卡面放大选中
+    controller.post_click(cx, cy).wait()
+    time.sleep(0.45)
+
+    # 第二步：严格在所选卡正下方对应列 [cx-115, 600, 230, 160] 寻找「选择」按钮（实测 y≈686）
     controller.post_screencap().wait()
+    col_x = max(0, cx - 115)
+    col_w = min(720 - col_x, 230)
     confirm_hits = _collect_ocr_boxes(
         context,
         controller.cached_image,
         r"^选\s*择$|确认选择|^确\s*定$|^确\s*认$",
-        [15, 560, 690, 480],
+        [col_x, 600, col_w, 175],
     )
     if confirm_hits:
         bx, by, bw, bh, _ = confirm_hits[0]
         controller.post_click(bx + bw // 2, by + bh // 2).wait()
-        time.sleep(0.6)
+        time.sleep(0.65)
     else:
-        # 仅当同一组三卡界面仍未关闭时补点一次卡面确认（绝不误点下一波新卡）
-        after_boxes = _collect_ocr_boxes(context, controller.cached_image, "", [15, 310, 690, 270])
-        same_screen = bool(after_boxes) and (
-            sum(1 for b in after_boxes if b[4] and b[4] in before_joined) >= max(2, len(after_boxes) // 2)
+        # 若该列尚未弹出「选择」（偶发进场动画未落定），补点一次卡面再查正下方「选择」
+        controller.post_click(cx, cy).wait()
+        time.sleep(0.45)
+        controller.post_screencap().wait()
+        confirm_hits2 = _collect_ocr_boxes(
+            context,
+            controller.cached_image,
+            r"^选\s*择$|确认选择|^确\s*定$|^确\s*认$",
+            [col_x, 600, col_w, 175],
         )
-        if same_screen:
-            controller.post_click(cx, cy).wait()
-            time.sleep(0.55)
-            controller.post_screencap().wait()
-            after_boxes2 = _collect_ocr_boxes(context, controller.cached_image, "", [15, 310, 690, 270])
-            still_same = bool(after_boxes2) and (
-                sum(1 for b in after_boxes2 if b[4] and b[4] in before_joined) >= max(2, len(after_boxes2) // 2)
-            )
-            if still_same and before_tokens:
-                logger.warning("全员恶人选卡点击 (%d, %d) 后卡面未关闭，本帧不重复计次", cx, cy)
+        if confirm_hits2:
+            bx, by, bw, bh, _ = confirm_hits2[0]
+            controller.post_click(bx + bw // 2, by + bh // 2).wait()
+            time.sleep(0.65)
+        else:
+            after_cards = _read_three_cards(controller.cached_image)
+            after_joined = "".join(c.text for c in after_cards)
+            if after_joined and after_joined == before_joined:
+                logger.warning("全员恶人[%s]点击卡位 %d (%d,%d) 未出现对应列「选择」按钮，跳过计次（三卡：%s）", kind_tag, chosen.index, cx, cy, card_brief)
                 return False
 
-    planner.record_pick(key)
-    logger.info("全员恶人选卡卡位 %d：%s（已选 %d 张）", chosen.index, reason, len(planner.history))
+    if not is_revenge:
+        planner.record_pick(key)
+        logger.info("全员恶人[恶行]选卡卡位 %d：%s（已选 %d 张；三卡：%s）", chosen.index, reason, len(planner.history), card_brief)
+    else:
+        logger.info("全员恶人[复仇]选卡卡位 %d：%s（三卡：%s）", chosen.index, reason, card_brief)
     return True
 
 
 def _is_evil_arena_lobby(context: Any, img: Any) -> bool:
-    top, _ = ocr_region_texts(context, img, [0, 20, 720, 230])
+    top, _ = ocr_region_texts(context, img, [0, 20, 720, 320])
     bot, _ = ocr_region_texts(context, img, [130, 1115, 460, 130])
-    merged = "".join(top) + "".join(bot)
-    return ("全员恶人" in merged or "全员怒" in merged or "诸神之战" in merged) and (
-        "自由匹配" in merged or "锁定战力" in merged or "友谊" in merged
+    top_merged = "".join(top)
+    bot_merged = "".join(bot)
+    has_top = any(
+        k in top_merged
+        for k in (
+            "战神之力",
+            "本期最高",
+            "活动时间",
+            "全员恶人",
+            "全员怒",
+            "全员惑",
+            "全领恶人",
+            "全恶人",
+            "诸神之战",
+            "竞技场",
+            "亮技场",
+        )
     )
+    has_bot = any(k in bot_merged for k in ("自由匹配", "锁定战力", "当前战力", "友谊"))
+    return has_top and has_bot
 
 
 def _enter_evil_arena_from_home(context: Any, controller: Any) -> bool:
@@ -410,8 +522,8 @@ def _enter_evil_arena_from_home(context: Any, controller: Any) -> bool:
                 time.sleep(0.6)
                 continue
             return True
-        # 检查右侧展开区是否已有「全员恶人 / 诸神之战」（PP-OCRv5 常把「恶」识为「怒」）
-        hits = _collect_ocr_boxes(context, img, "全员恶人|全员怒|诸神之战", [470, 170, 250, 355])
+        # 检查右侧展开区是否已有「全员恶人 / 诸神之战」（PP-OCRv5 常将花体字识为「全员怒 / 全员惑 / 诸之战」）
+        hits = _collect_ocr_boxes(context, img, "全员恶人|全员怒|全员惑|全领恶人|诸神之战|诸之战", [470, 170, 250, 355])
         if hits:
             hx, hy, hw, hh, _ = hits[-1]
             controller.post_click(hx + hw // 2, hy + hh // 2).wait()
@@ -428,7 +540,7 @@ def _enter_evil_arena_from_home(context: Any, controller: Any) -> bool:
             expanded_img = controller.cached_image
             if _is_evil_arena_lobby(context, expanded_img):
                 return True
-            hits2 = _collect_ocr_boxes(context, expanded_img, "全员恶人|全员怒|诸神之战", [470, 385, 250, 140])
+            hits2 = _collect_ocr_boxes(context, expanded_img, "全员恶人|全员怒|全员惑|全领恶人|诸神之战|诸之战", [470, 385, 250, 140])
             if hits2:
                 hx, hy, hw, hh, _ = hits2[0]
                 controller.post_click(hx + hw // 2, hy + hh // 2).wait()
@@ -545,8 +657,8 @@ try:
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             param = json.loads(argv.custom_action_param or "{}") or {}
             max_matches = max(1, int(param.get("max_matches", 2)))
-            battle_timeout_s = float(param.get("battle_timeout_seconds", 240.0))
-            match_wait_s = float(param.get("match_wait_seconds", 50.0))
+            battle_timeout_s = float(param.get("battle_timeout_seconds", 1800.0))
+            match_wait_s = float(param.get("match_wait_seconds", 60.0))
             controller = context.tasker.controller
 
             if not _enter_evil_arena_from_home(context, controller):
@@ -568,14 +680,16 @@ try:
             wins = 0
             equations_total = 0
             picked_summary: list[str] = []
+            incomplete_reason = ""
 
             for match_idx in range(1, max_matches + 1):
                 if stop_requested():
                     break
-                _dismiss_arena_popups(context, controller, max_steps=5)
+                _dismiss_arena_popups(context, controller, max_steps=6)
                 controller.post_screencap().wait()
                 img = controller.cached_image
                 if not _is_evil_arena_lobby(context, img):
+                    incomplete_reason = f"第 {match_idx} 场前未能回到全员恶人大厅"
                     break
 
                 # 点击底部右侧黄色「自由匹配」按钮（严禁花钻）
@@ -634,7 +748,7 @@ try:
                     allow_40_revive=False,
                     custom_equation_handler=_eq_handler,
                 )
-                _dismiss_arena_popups(context, controller, max_steps=6)
+                _dismiss_arena_popups(context, controller, max_steps=10)
 
                 if not outcome.started:
                     # 匹配超时：尝试点「取消匹配」并安全结束
@@ -647,33 +761,50 @@ try:
                     SESSION.add_note(f"全员恶人第 {match_idx} 场匹配超时或未开战（{outcome.note}），已停止")
                     break
 
+                if outcome.result in ("timeout", "cancelled", "awaiting_confirmation"):
+                    incomplete_reason = f"第 {match_idx} 场未正常结算（{outcome.result}）"
+                    equations_total += outcome.equations_picked
+                    if planner.history:
+                        picked_summary.append(f"局{match_idx}:" + "→".join(planner.history[:12]))
+                    SESSION.add_note(f"全员恶人{incomplete_reason}，已停止继续匹配")
+                    break
+
                 matches_played += 1
                 equations_total += outcome.equations_picked
                 if outcome.result == "victory":
                     wins += 1
                 if planner.history:
-                    picked_summary.append(f"局{match_idx}:" + "→".join(planner.history[:10]))
+                    picked_summary.append(f"局{match_idx}:" + "→".join(planner.history[:12]))
 
-            _dismiss_arena_popups(context, controller, max_steps=5)
+            _dismiss_arena_popups(context, controller, max_steps=8)
             controller.post_screencap().wait()
-            score_after = _read_arena_score(context, controller.cached_image)
-            milestones_claimed += _claim_arena_milestones(context, controller, score=score_after)
-            controller.post_screencap().wait()
-            score_after = _read_arena_score(context, controller.cached_image) or score_after
+            in_lobby_after = _is_evil_arena_lobby(context, controller.cached_image)
+            score_after = _read_arena_score(context, controller.cached_image) if in_lobby_after else None
+            if in_lobby_after:
+                milestones_claimed += _claim_arena_milestones(context, controller, score=score_after)
+                controller.post_screencap().wait()
+                score_after = _read_arena_score(context, controller.cached_image) or score_after
             ev_img = capture_task_evidence_image(controller, TASK, "done")
 
             # 返回首页
-            ret = _collect_ocr_boxes(context, controller.cached_image, "返\\s*回", [520, 1140, 200, 140])
-            if ret:
-                rx, ry, rw, rh, _ = ret[0]
-                controller.post_click(rx + rw // 2, ry + rh // 2).wait()
-                time.sleep(1.1)
+            if in_lobby_after:
+                ret = _collect_ocr_boxes(context, controller.cached_image, "返\\s*回", [520, 1140, 200, 140])
+                if ret:
+                    rx, ry, rw, rh, _ = ret[0]
+                    controller.post_click(rx + rw // 2, ry + rh // 2).wait()
+                    time.sleep(1.1)
 
+            tail = f"；{incomplete_reason}" if incomplete_reason else ""
             msg = (
                 f"完成 {matches_played} 场（胜 {wins}），选卡 {equations_total} 次，"
-                f"声望 {score_before} -> {score_after}，领里程碑 {milestones_claimed} 次"
+                f"声望 {score_before} -> {score_after}，领里程碑 {milestones_claimed} 次{tail}"
             )
-            status = "completed" if (matches_played > 0 or milestones_claimed > 0) else "skipped"
+            if incomplete_reason or (matches_played > 0 and not in_lobby_after):
+                status = "incomplete"
+            elif matches_played > 0 or milestones_claimed > 0:
+                status = "completed"
+            else:
+                status = "skipped"
             SESSION.add_note(f"全员恶人竞技场：{msg}")
             SESSION.update_task_evidence(
                 TASK,

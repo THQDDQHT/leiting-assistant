@@ -88,7 +88,7 @@ def _wait_and_dismiss_synthesis_receipt(context: Any, controller: Any, max_polls
 
 
 def _has_synthesizable_exp_items(context: Any, controller: Any) -> bool | None:
-    """检查当前经验合成标签页中是否存在「合成数量：N (N>0)」的可合成项；无法读取时返回 None。"""
+    """检查当前经验合成标签页中是否存在「合成数量：N (N>0)」的可合成项；无法确定时返回 None。"""
     import re
     from agent.recognitions.diamond_price_reco import ocr_region_texts
 
@@ -97,7 +97,12 @@ def _has_synthesizable_exp_items(context: Any, controller: Any) -> bool | None:
     counts = [int(m.group(1)) for t in texts for m in re.finditer(r"合成数量\s*[：:]\s*(\d+)", t)]
     if not counts:
         return None
-    return any(c > 0 for c in counts)
+    if any(c > 0 for c in counts):
+        return True
+    # 若存在「合成数量」与数字被 OCR 拆成独立框的行，保守返回 None 交由合成按钮与回执判定，防止漏合
+    if any("合成数量" in t and not re.search(r"合成数量\s*[：:]\s*\d+", t) for t in texts):
+        return None
+    return False
 
 
 def _close_modal_until_gone(
