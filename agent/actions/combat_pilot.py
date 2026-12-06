@@ -386,9 +386,11 @@ def run_single_battle(
     handle_cruise_equations: bool = False,
     equation_strategy: str = "priority",
     equation_preset: str = "hit_tank",
+    custom_equation_handler: Any = None,
     use_yolo: bool | None = None,
     yolo_model_path: str | None = None,
     yolo_target_fps: float = 30.0,
+    dodge_config: Any = None,
 ) -> BattleOutcome:
     """运行单场受 HUD 护栏保护的战斗循环。
 
@@ -428,6 +430,8 @@ def run_single_battle(
             handle_cruise_equations=handle_cruise_equations,
             equation_strategy=equation_strategy,
             equation_preset=equation_preset,
+            custom_equation_handler=custom_equation_handler,
+            dodge_config=dodge_config,
         )
         res_map: dict[str, BattleResultKind] = {
             "victory": "victory",
@@ -484,7 +488,12 @@ def run_single_battle(
             bx, by, bw, bh = DEFAULT_BOSS_BAR_ROI
             boss_active = detect_boss_bar_bgr(image[by : by + bh, bx : bx + bw])
 
-        # 1) 巡航模式：随时捕获战斗中/战后方程三选一
+        # 1) 巡航 / 全员恶人：随时捕获战斗中/战后方程三选一
+        if custom_equation_handler is not None and custom_equation_handler(context, ctrl, image, None):
+            equations_picked += 1
+            non_combat_streak = 0
+            continue
+
         if handle_cruise_equations and try_pick_cruise_equation(
             context,
             ctrl,

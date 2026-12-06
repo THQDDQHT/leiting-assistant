@@ -36,9 +36,9 @@ LINES={"寒霜月影":("冰河","寒霜装甲","寒霜壁垒"),"超导激光":("
 GEAR_LINE=re.compile(r"([\u3400-\u9fff]{2,10})(?:[+＋](\d{1,2}))?$")
 
 
-def get_page(context,seconds=.5):
+def get_page(context, seconds=.5, controller=None):
     time.sleep(seconds)
-    return Panel(context)
+    return Panel(context, controller=controller)
 
 
 def plan_path():
@@ -54,10 +54,8 @@ def store_plan(record):
 
 
 def todays_targets():
-    try:
-        return json.loads(plan_path().read_text(encoding="utf-8")).get("扫荡空间站",{})
-    except (OSError,ValueError):
-        return {}
+    # 用户已接管自主养成，日常不再自动覆盖 BOSS 空间站目标奖励
+    return {}
 
 
 def read_bag(context,page,recipes,lines,preferences):
@@ -200,9 +198,10 @@ def apply_synthesis(context,page,slot,green,blue):
     return station_targets
 
 
-def warehouse(context):
+def warehouse(context, controller=None):
+    ctrl = controller if controller is not None else context.tasker.controller
     for _ in range(5):
-        page=Panel(context)
+        page=Panel(context, controller=ctrl)
         if stop_requested():
             return None
         if page.find("类型",[224,387,122,82]) and page.find("等级",[220,437,145,66]):
@@ -228,104 +227,64 @@ def warehouse(context):
     return None
 
 
-def equip_first_team(context,fleet):
-    changed={}
-    if FIXED_AIRCRAFT not in fleet.get("上阵实读",{}):
-        return changed
-    for slot,name in fleet.get("当前上阵",{}).items():
-        if slot=="战机" or name in fleet["上阵实读"]:
-            continue
-        page=warehouse(context)
-        if not page or not page.click(page.find("背包",[7,1150,169,129])):
-            break
-        page=get_page(context)
-        last=None
-        for _ in range(25):
-            if stop_requested():
-                return changed
-            rank=fleet["仓库候选"][slot][name]
-            row=page.find(re.escape(name)+(r"[+＋]"+str(rank) if rank else ""),[158,222,310,817])
-            if row:
-                y=row[1]+row[3]//2
-                if page.click(page.find("装备",[532,y+3,170,62])):
-                    saved=get_page(context)
-                    if saved.find("装备成功",[190,566,340,148]):
-                        changed[slot]=name
-                break
-            rows=tuple(b[4] for b in page.within([161,222,290,817]))
-            if rows==last:
-                break
-            last=rows
-            page.controller.post_swipe(401,930,401,518,610).wait()
-            page=get_page(context)
-    return changed
+def run_growth(context, param):
+    """每日仅检查「仓库 -> 背包 -> 快速进阶」，有可快速进阶的紫装且材料充足即自动进阶。
 
+    已按用户要求彻底移除自动换装、自动改合成 UP、自动改 BOSS UP 与自动花星辉，养成完全交由用户自主管理。
+    """
+    from agent.actions.quick_evolution import scan_and_evolve_all_tabs
 
-def run_growth(context,param):
-    recipes={**RECIPES,**param.get("recipes",{})}
-    lines={**LINES,**param.get("item_lines",{})}
-    page=Panel(context)
-    preferences=param.get("first_fleet") or FIRST_FLEET
-    gears,observed,fleet=read_bag(context,page,recipes,lines,preferences)
-    plan=plan_growth(gears,[],None)
-    record={"第一队":fleet,"目标队伍":gears,"配方实物":observed,"养成计划":plan,"攻略":SOURCES,"扫荡空间站":{}}
-    try:
-        previous=json.loads(plan_path().read_text(encoding="utf-8"))
-        if previous.get("星辉订单"):
-            record["星辉订单"]=previous["星辉订单"]
-    except (OSError,ValueError):
-        pass
-    exchange_status="尚未确定当日目标"
-    record["已更换"]=equip_first_team(context,fleet)
-    record["快速进阶"]="未确定目标本体"
-    if plan.get("合成卡片") and plan.get("BOSS模式UP"):
-        name=plan["养成部位"]
-        slot=recipes[name][0]
-        home=warehouse(context)
-        targets=apply_synthesis(context,home,slot,plan["合成卡片"],plan["BOSS模式UP"]) if home else {}
-        # Order matters. Spend attempts on the main team's lowest gear first.
-        record["合成已确认"]=bool(targets)
-        targets=targets or VERIFIED_SERIES.get(plan["BOSS模式UP"],{})
-        if targets:
-            order=[slot]+[g["slot"] for g in sorted(gears,key=lambda g:g["rank"]) if g["slot"] in STATIONS]+list(STATIONS)
-            record["扫荡空间站"]={STATIONS[s]:targets[STATIONS[s]] for s in dict.fromkeys(order)}
-        from agent.actions.starlight_growth import blue_stock,exchange_one
-        body,blue=plan["目标本体"],plan["BOSS模式UP"]
-        rank=observed[body]
-        exchange_status="当日已处理星辉订单" if record.get("星辉订单") else "同名备件库存未完全核实"
-        from agent.actions.quick_evolution import PURPLE_COPIES,craft_purple,upgrade_target
-        home=warehouse(context)
-        if home and home.click(home.find("背包",[7,1150,169,129])):
-            result=craft_purple(context,get_page(context),slot,body)
-            record["快速进阶"]=result
-            home=warehouse(context)
-            if home:
-                record["紫色本体进阶"]=upgrade_target(context,home,body,rank)
-                home=warehouse(context)
-                if home and record["紫色本体进阶"].endswith("进阶成功"):
-                    target_gear=next(g for g in gears if g["name"]==name)
-                    record["战神进阶"]=upgrade_target(context,home,name,target_gear["rank"],war_god=True)
-                    exchange_status="进阶后重新盘点缺件"
-        home=warehouse(context)
-        upgraded=record.get("紫色本体进阶","").endswith("进阶成功")
-        if not upgraded and not record.get("星辉订单") and 0<=rank<len(PURPLE_COPIES) and home and record["快速进阶"]!="获得紫色"+body:
-            required=5*PURPLE_COPIES[rank]
-            stock=blue_stock(context,home,body,blue,rank,required)
-            record["目标四星等价备件"]=stock
-            if stock is not None:
-                if stock>=required:
-                    exchange_status="现有备件可覆盖下一阶，保留星辉"
-                else:
-                    record["养成计划"]["当前缺少四星等价件"]=required-stock
-                    exchange_status=exchange_one(context,get_page(context),record,blue)
-    record["兑换核查"]=exchange_status
-    store_plan(record)
-    ok=bool(record.get("合成已确认"))
-    SESSION.update_task_evidence(TASK,status="completed" if ok else "incomplete",
-        message="合成UP已确认，BOSS按第一队目标排序" if ok else "合成UP未复核，分站目标、快速进阶分别记录",
-        metrics={"已装备":fleet.get("上阵实读",{}),"第一队":fleet,"已更换":record["已更换"],"快速进阶":record["快速进阶"],"本体进阶":record.get("紫色本体进阶"),"战神进阶":record.get("战神进阶"),"可优先进阶":plan.get("可进阶",[]),"已核配方阶数":observed,
-                 "主队目标":plan.get("目标本体"),"合成UP":plan.get("合成UP") if ok else None,
-                 "BOSS分站目标":record["扫荡空间站"],"星辉兑换":record.get("星辉订单"),"兑换核查":exchange_status})
+    require_purple = bool(param.get("require_purple", True))
+    max_evolutions = max(1, int(param.get("max_evolutions", 8)))
+    max_pages_per_tab = max(1, int(param.get("max_pages_per_tab", 1)))
+    max_seconds = float(param.get("max_seconds", 65.0))
+
+    controller = context.tasker.controller
+    home = warehouse(context, controller=controller)
+    if not home:
+        SESSION.update_task_evidence(
+            TASK,
+            status="incomplete",
+            message="未能进入仓库界面，跳过快速进阶检查",
+            metrics={"快速进阶检查": "未进入仓库"},
+        )
+        return True
+
+    result = scan_and_evolve_all_tabs(
+        context,
+        controller=controller,
+        require_purple=require_purple,
+        max_evolutions=max_evolutions,
+        max_pages_per_tab=max_pages_per_tab,
+        max_seconds=max_seconds,
+    )
+    evolved = result["已快速进阶"]
+    checked_cnt = result["已查装备数"]
+    if evolved:
+        msg = f"快速进阶完成 {len(evolved)} 件（{', '.join(evolved)}），共巡检 {checked_cnt} 项"
+        status = "completed"
+    elif checked_cnt > 0:
+        hint = f"；{result['经验提示']}" if result["经验提示"] else ""
+        msg = f"已巡检四部位 {checked_cnt} 项，暂无满足条件的紫装可快速进阶{hint}"
+        status = "completed"
+    else:
+        msg = "快速进阶列表当前无可进阶条目"
+        status = "skipped"
+
+    SESSION.add_note(f"每日快速进阶检查：{msg}")
+    SESSION.update_task_evidence(
+        TASK,
+        status=status,
+        message=msg,
+        metrics={
+            "快速进阶检查": "已完成",
+            "已查部位": result["已查部位"],
+            "已查装备数": checked_cnt,
+            "已快速进阶": evolved,
+            "进阶数量": len(evolved),
+            "跳过明细": result["跳过明细"],
+        },
+    )
     return True
 
 

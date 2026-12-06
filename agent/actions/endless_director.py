@@ -222,9 +222,8 @@ try:
             prefer_blitz = bool(param.get("prefer_blitz", True))
             max_blitz_count = max(1, min(6, int(param.get("max_blitz_count", 6))))
             fallback_to_sortie = bool(param.get("fallback_to_sortie", False))
-            equip_preset_mode = str(param.get("equip_preset_mode", "equip_overclock"))
-            if SESSION.run_id.startswith("daily_stamina_") and equip_preset_mode=="equip_overclock":
-                equip_preset_mode="import_warehouse"
+            equip_preset_mode = str(param.get("equip_preset_mode", "off"))
+            # 用户已要求删除自动换装并自主管理装备预设，日常默认不再覆盖任何装备预设
             buy_prep_items = bool(param.get("buy_prep_items", True))
             buy_blessing = bool(param.get("buy_blessing", True))
             buy_diamond_items = bool(param.get("buy_diamond_items", True))
@@ -314,14 +313,27 @@ try:
                 if run_idx == 1:
                     prep_ev_img = capture_task_evidence_image(controller, "challenge_endless", "prep_ready")
 
-                # 3c) 优先点击 VIP 闪击（最多 6 次）
-                controller.post_screencap().wait()
-                prep_img = controller.cached_image
+                # 3c) 优先点击 VIP 闪击（最多 6 次）；等待祝福特效遮罩消退，避免误判闪击按钮置灰
                 blitz_roi = [155, 1145, 205, 85]
-                blitz_hits = _collect_ocr_boxes(context, prep_img, "闪\\s*击", blitz_roi)
+                blitz_hits = []
+                blitz_active = False
+                for _wait_i in range(7):
+                    controller.post_screencap().wait()
+                    prep_img = controller.cached_image
+                    blitz_hits = _collect_ocr_boxes(context, prep_img, "闪\\s*击", blitz_roi)
+                    blitz_active = bool(blitz_hits and is_orange_button_active_bgr(prep_img, blitz_roi))
+                    if blitz_active:
+                        break
+                    if not prefer_blitz or blitz_exhausted or stop_requested():
+                        break
+                    # 若刚购买祝福或页面仍在特效遮罩中，短暂轮询等亮橙色按钮恢复
+                    if blessing_bought > 0 or _wait_i < 2:
+                        time.sleep(0.5)
+                    else:
+                        break
                 used_blitz = False
                 this_blitz_times = 0
-                if prefer_blitz and not blitz_exhausted and blitz_hits and is_orange_button_active_bgr(prep_img, blitz_roi):
+                if prefer_blitz and not blitz_exhausted and blitz_active:
                     bx, by, bw, bh, _ = blitz_hits[0]
                     controller.post_click(bx + bw // 2, by + bh // 2).wait()
                     time.sleep(1.4)

@@ -16,8 +16,8 @@ DEFAULT_BOSS_BAR_ROI = [85, 88, 550, 48]
 
 CombatPhase = Literal["combat", "loading", "lobby", "unknown"]
 
-COMBAT_TOP_TOKENS = ("得分", "宝箱", "PVP", "LV.", "Lv.", "LV", "波", "距离", "分数", "剩余时间")
-LOADING_TOKENS = ("匹配中", "SEARCHING", "小贴士", "加载中", "正在匹配")
+COMBAT_TOP_TOKENS = ("得分", "宝箱", "PVP", "VS", "LV.", "Lv.", "LV", "Lv0", "Lv1", "Lv2", "Lv3", "Lv4", "Lv5", "LvO", "波", "距离", "分数", "剩余时间")
+LOADING_TOKENS = ("匹配中", "SEARCHING", "小贴士", "加载中", "正在匹配", "寻找对手", "匹配对手")
 LOBBY_TOKENS = (
     "首页",
     "寻宝",

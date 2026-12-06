@@ -255,11 +255,20 @@ def read_quote(page, icon):
     price = confidence = None
     if score >= .87:
         x = 298 + point[0] + icon.shape[1]
-        hits = ocr_region_items(page.context,page.image,[x,850,92,46])
-        digits = [(int(t),c) for t,c in hits if re.fullmatch(r"\d{1,4}",t)]
-        if len(digits)!=1:
+        # 紧贴钻石图标右侧截框；若右侧存在黄色体力闪电图标（如「50 ⚡37」并排），在闪电左边缘前截断，避免混入体力数字
+        roi_w = 58
+        if getattr(page.image, "ndim", 0) == 3 and page.image.shape[0] >= 896 and page.image.shape[1] >= x + 78:
+            band = page.image[852:894, x + 28 : x + 78].astype(int)
+            bb, bg, br = band.transpose(2, 0, 1)
+            yellow_col = ((br > 175) & (bg > 140) & (bb < 95) & ((br - bb) > 90)).sum(axis=0)
+            hit_cols = [idx for idx, cnt in enumerate(yellow_col.tolist()) if cnt >= 6]
+            if hit_cols:
+                roi_w = max(34, min(68, 28 + hit_cols[0] - 2))
+        hits = ocr_region_items(page.context, page.image, [x, 850, roi_w, 46])
+        digits = [(int(t), c) for t, c in hits if re.fullmatch(r"\d{1,4}", t)]
+        if len(digits) != 1:
             return None
-        price,confidence = digits[0]
+        price, confidence = digits[0]
     return title[4],n,global_left,price,confidence
 
 
@@ -447,9 +456,10 @@ def configure_stations(context,targets=None):
     return True
 
 
-def run_boss(context, targets=None, resume=False):
+def run_boss(context, targets=None, resume=False, configure_up=False):
     from agent.actions.equipment_growth import todays_targets
-    targets = (todays_targets() or DEFAULT_TARGETS) if targets is None else targets
+    if targets is None:
+        targets = todays_targets() if configure_up else {}
     from agent.actions.sweep_planner import BOSS_STATIONS, classify_boss_tier
     page = Panel(context)
     total, left, reason = 0,None,"未读到全模式剩余次数"
@@ -459,9 +469,12 @@ def run_boss(context, targets=None, resume=False):
         tickets_box=page.find(r"[xX×]\d+",[578,251,136,57])
         total,left,reason=submit(context,page,int(tickets_box[4][1:]) if tickets_box else 0,icon)
     else:
-        stations = sorted(BOSS_STATIONS,key=lambda s:next((i for i,k in enumerate(targets) if k in s[1] or k in s[0]),99))
+        if targets:
+            stations = sorted(BOSS_STATIONS,key=lambda s:next((i for i,k in enumerate(targets) if k in s[1] or k in s[0]),99))
+        else:
+            stations = list(BOSS_STATIONS)
         for station,pattern,fallback_xy in stations:
-            if not any(k in station for k in targets):
+            if targets and not any(k in station for k in targets):
                 continue
             if left==0 or stop_requested() or any(r.status=="pending" for r in SESSION.spend_records):
                 break
@@ -486,14 +499,15 @@ def run_boss(context, targets=None, resume=False):
                     saw_zero_quota=True
                 if tier in ("extreme","nightmare") and rem_count and tier not in seen:
                     seen.add(tier)
-                    target=next((v for k,v in targets.items() if k in station),None)
-                    cap=4 if tier=="nightmare" else 3
-                    picked=apply_targets(context,page,target,capacity=cap) if target else None
-                    if not picked:
-                        reason=station+"目标奖励未核实"
-                        break
-                    SESSION.update_task_evidence(TASK,metrics={"当前BOSS目标奖励":picked,"当前BOSS装备UP":target})
-                    page=Panel(context)
+                    if configure_up and targets:
+                        target=next((v for k,v in targets.items() if k in station),None)
+                        cap=4 if tier=="nightmare" else 3
+                        picked=apply_targets(context,page,target,capacity=cap) if target else None
+                        if not picked:
+                            reason=station+"目标奖励未核实"
+                            break
+                        SESSION.update_task_evidence(TASK,metrics={"当前BOSS目标奖励":picked,"当前BOSS装备UP":target})
+                        page=Panel(context)
                     is_gold_cost=bool(page.find("消耗金币",[220,885,180,60]))
                     ticket=page.find(r"[xX×]\d+",[578,251,136,57])
                     tickets=int(ticket[4][1:]) if ticket else None
@@ -504,7 +518,7 @@ def run_boss(context, targets=None, resume=False):
                     if page.warm(button) and page.click(button):
                         page=fresh(context,1)
                         if page.find("存在未选择的目标奖励",[60,515,600,120]):
-                            reason=station+"尚缺目标奖励"
+                            reason=station+"存在未选择的目标奖励（已保留用户养成配置，未自动覆盖）"
                             page.click(page.find("确认",[210,668,300,151]))
                             break
                         has_quote_modal=bool(page.find(r"扫荡[-－—].+",[110,218,505,100]))

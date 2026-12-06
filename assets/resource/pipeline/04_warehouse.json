@@ -83,7 +83,7 @@
         "custom_action_param": {
             "event": "task_started",
             "task_name": "daily_equipment_growth",
-            "label": "盘点主队与设置养成目标"
+            "label": "每日快速进阶检查"
         },
         "next": [
             "[JumpBack]Session_InitConfig",
@@ -107,7 +107,7 @@
         "custom_action_param": {
             "event": "task_completed",
             "task_name": "daily_equipment_growth",
-            "label": "盘点主队与设置养成目标"
+            "label": "每日快速进阶检查"
         },
         "next": [
             "Router_EnsureHome"

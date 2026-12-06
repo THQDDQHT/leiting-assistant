@@ -196,7 +196,7 @@
             "prefer_blitz": true,
             "max_blitz_count": 6,
             "fallback_to_sortie": false,
-            "equip_preset_mode": "equip_overclock",
+            "equip_preset_mode": "off",
             "buy_prep_items": true,
             "buy_blessing": true,
             "buy_diamond_items": true,
@@ -309,5 +309,277 @@
             "task_name": "challenge_endless_championship",
             "label": "无尽争霸赛"
         }
+    },
+    "Task_EvilArena": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_evil_arena",
+            "label": "全员恶人竞技场（零钻 debuff 合成）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "EvilArena_HomeReady",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "EvilArena_HomeReady": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1060,
+            370,
+            200
+        ],
+        "action": "Custom",
+        "custom_action": "LtEvilArenaDirectorAction",
+        "custom_action_param": {
+            "max_matches": 2,
+            "battle_timeout_seconds": 240,
+            "match_wait_seconds": 50
+        },
+        "next": [
+            "EvilArena_Finish"
+        ]
+    },
+    "EvilArena_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_evil_arena",
+            "label": "全员恶人竞技场（零钻 debuff 合成）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_StarTower": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_star_tower",
+            "label": "逐星长阶（领每日信标+爬塔）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "StarTower_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "StarTower_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "next": [
+            "StarTower_OpenEntry",
+            "StarTower_OpenEntryFallback"
+        ]
+    },
+    "StarTower_OpenEntry": {
+        "recognition": "OCR",
+        "expected": "逐星长阶|逐星|星长",
+        "roi": [
+            520,
+            400,
+            200,
+            120
+        ],
+        "action": "Click",
+        "post_delay": 1600,
+        "post_wait_freezes": 450,
+        "next": [
+            "StarTower_RunDirector"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261206"
+        }
+    },
+    "StarTower_OpenEntryFallback": {
+        "recognition": "OCR",
+        "expected": "英雄难度|快速扫荡|BOSS模式",
+        "roi": [
+            0,
+            180,
+            720,
+            1080
+        ],
+        "action": "Click",
+        "target": [
+            624,
+            462,
+            1,
+            1
+        ],
+        "post_delay": 1600,
+        "post_wait_freezes": 450,
+        "next": [
+            "StarTower_RunDirector"
+        ]
+    },
+    "StarTower_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtStarTowerDirectorAction",
+        "custom_action_param": {
+            "max_battles_per_run": 3,
+            "battle_timeout_seconds": 210
+        },
+        "next": [
+            "StarTower_Finish"
+        ]
+    },
+    "StarTower_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_star_tower",
+            "label": "逐星长阶（领每日信标+爬塔）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
+    },
+    "Task_VoidRift": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_started",
+            "task_name": "challenge_void_rift",
+            "label": "虚空裂隙（每日免费密钥+虚空讨伐）"
+        },
+        "next": [
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "VoidRift_EnterChallengeMode",
+            "[JumpBack]Router_ClickHomeButton",
+            "[JumpBack]Router_ClickBackButton"
+        ]
+    },
+    "VoidRift_EnterChallengeMode": {
+        "recognition": "OCR",
+        "expected": "闯关模式",
+        "roi": [
+            350,
+            1080,
+            370,
+            190
+        ],
+        "action": "Click",
+        "post_delay": 1200,
+        "post_wait_freezes": 400,
+        "next": [
+            "VoidRift_OpenEntry",
+            "VoidRift_OpenEntryFallback"
+        ]
+    },
+    "VoidRift_OpenEntry": {
+        "recognition": "OCR",
+        "expected": "虚空裂隙|虚空|裂隙",
+        "roi": [
+            520,
+            525,
+            200,
+            125
+        ],
+        "action": "Click",
+        "post_delay": 1800,
+        "post_wait_freezes": 450,
+        "next": [
+            "VoidRift_RunDirector"
+        ],
+        "attach": {
+            "calibration_status": "verified_live_20261206"
+        }
+    },
+    "VoidRift_OpenEntryFallback": {
+        "recognition": "OCR",
+        "expected": "英雄难度|快速扫荡|BOSS模式",
+        "roi": [
+            0,
+            180,
+            720,
+            1080
+        ],
+        "action": "Click",
+        "target": [
+            624,
+            588,
+            1,
+            1
+        ],
+        "post_delay": 1800,
+        "post_wait_freezes": 450,
+        "next": [
+            "VoidRift_RunDirector"
+        ]
+    },
+    "VoidRift_RunDirector": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtVoidRiftDirectorAction",
+        "custom_action_param": {
+            "max_battles_per_run": 1,
+            "match_wait_seconds": 60,
+            "battle_timeout_seconds": 240
+        },
+        "next": [
+            "VoidRift_Finish"
+        ]
+    },
+    "VoidRift_Finish": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionReportAction",
+        "custom_action_param": {
+            "event": "task_completed",
+            "task_name": "challenge_void_rift",
+            "label": "虚空裂隙（每日免费密钥+虚空讨伐）"
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
     }
 }

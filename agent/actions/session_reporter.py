@@ -216,7 +216,7 @@ try:
                 "task_skipped": "skipped",
             }
             status = status_map.get(event, "warning")
-            evidence_keys={"configure_boss_rewards":"分站三格及主UP已复核","daily_equipment_growth":"已装备","daily_rotating_events":"惊雷入阵",
+            evidence_keys={"configure_boss_rewards":"分站三格及主UP已复核","daily_equipment_growth":"快速进阶检查","daily_rotating_events":"惊雷入阵",
                            "sweep_advance_materials":"各星库存","sweep_boss_quote":"BOSS回执"}
             if event=="task_completed" and task_name in evidence_keys:
                 record=SESSION.task_results.get(task_name)

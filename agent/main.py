@@ -33,16 +33,23 @@ REGISTERED_ACTIONS = (
     "LtVerifyFreeDraw",
     "LtDailyWheel",
     "LtClaimActivity",
+    "LtClaimHomeRewards",
     "LtAdvanceMaterials",
     "LtRotatingEvents",
     "LtEquipmentGrowth",
+    "LtEvilArenaDirectorAction",
+    "LtStarTowerDirectorAction",
+    "LtVoidRiftDirectorAction",
 )
 
 
 def register_all_modules() -> None:
     """导入全部自定义识别与动作模块以触发 @AgentServer 装饰器注册。"""
     import agent.actions.equipment_growth  # noqa: F401
+    import agent.actions.evil_arena_director  # noqa: F401
     import agent.actions.rotating_events  # noqa: F401
+    import agent.actions.star_tower_director  # noqa: F401
+    import agent.actions.void_rift_director  # noqa: F401
     import agent.actions.advance_materials  # noqa: F401
     import agent.actions.combat_pilot  # noqa: F401
     import agent.actions.cruise_director  # noqa: F401

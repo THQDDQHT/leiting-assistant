@@ -240,6 +240,36 @@
             ]
         },
         {
+            "name": "challenge_star_tower",
+            "label": "逐星长阶（领每日信标+爬塔）",
+            "entry": "Task_StarTower",
+            "default_check": false,
+            "group": [
+                "challenge"
+            ],
+            "description": "领取每日免费 5 个逐星信标并使用 YOLO 自动爬塔（0 钻、仅免广告复活、遇战败停手不浪费信标）。"
+        },
+        {
+            "name": "challenge_void_rift",
+            "label": "虚空裂隙（免费密钥+虚空讨伐）",
+            "entry": "Task_VoidRift",
+            "default_check": false,
+            "group": [
+                "challenge"
+            ],
+            "description": "在密钥工坊双帧核验领取每日免费 10 钻+5 密钥，参与虚空讨伐组队出击并领取远征令免费任务奖励（0 钻）。"
+        },
+        {
+            "name": "challenge_evil_arena",
+            "label": "全员恶人竞技场（零钻 debuff 合成）",
+            "entry": "Task_EvilArena",
+            "default_check": false,
+            "group": [
+                "challenge"
+            ],
+            "description": "开放期间进入全员恶人竞技场免费自由匹配，按磁力干扰/错误进化/静滞打击/引擎过载/彗星等 debuff 合成公式选卡并自动战斗，顺手领声望里程碑奖励。"
+        },
+        {
             "name": "yolo_auto_combat",
             "label": "YOLO 实时弹幕避弹接管（独立战斗）",
             "entry": "Task_YoloAutoCombat",
@@ -857,7 +887,7 @@
             "type": "select",
             "label": "无尽装备预设与本周超频换装",
             "description": "控制战前准备页右下角「装备预设」方案，推荐自动在预设中换上左侧 4 件本周超频装备（最高 +240% 分数加成）并保存启用。",
-            "default_case": "equip_overclock",
+            "default_case": "off",
             "cases": [
                 {
                     "name": "equip_overclock",
@@ -1129,7 +1159,7 @@
                     "option": {
                         "opt_endless_blitz": "blitz_only_6",
                         "opt_endless_prep_items": "buy_all_6",
-                        "opt_endless_equip_preset": "equip_overclock"
+                        "opt_endless_equip_preset": "off"
                     }
                 },
                 {

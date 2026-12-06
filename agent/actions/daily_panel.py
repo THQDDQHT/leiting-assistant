@@ -11,9 +11,9 @@ from agent.core.stop import stop_requested
 class Panel:
     """One captured frame and its OCR boxes in the game's 720 × 1280 coordinate space."""
 
-    def __init__(self, context):
+    def __init__(self, context, controller=None):
         self.context = context
-        self.controller = context.tasker.controller
+        self.controller = controller if controller is not None else context.tasker.controller
         self.controller.post_screencap().wait()
         self.image = self.controller.cached_image
         self.items = _collect_ocr_boxes(context, self.image, ".+", [0, 0, 720, 1280])
@@ -94,6 +94,71 @@ def claim_activity(context):
     return True
 
 
+def claim_home_rewards(context) -> bool:
+    """依次巡检首页「奖励」弹窗的四个底部标签（日常 / 任务 / 成就 / 活动），领取全部可领取奖励后关闭。"""
+    tabs = (
+        ("日常", [25, 1035, 145, 90], (102, 1080)),
+        ("任务", [165, 1035, 145, 90], (233, 1080)),
+        ("成就", [300, 1035, 145, 90], (365, 1080)),
+        ("活动", [430, 1035, 145, 90], (496, 1080)),
+    )
+    claimed = 0
+    tabs_checked: list[str] = []
+    for tab_name, tab_roi, fallback_xy in tabs:
+        if stop_requested():
+            break
+        page = Panel(context)
+        if not page.find("奖励", [220, 100, 280, 85]):
+            break
+        tab_box = page.find(tab_name, tab_roi)
+        if tab_box:
+            page.click(tab_box)
+        else:
+            page.controller.post_click(*fallback_xy).wait()
+        time.sleep(0.65)
+        tabs_checked.append(tab_name)
+        for _ in range(10):
+            if stop_requested():
+                break
+            cur = Panel(context)
+            if cur.find("恭喜获得|获得奖励|领取成功", [110, 175, 500, 280]):
+                btn = cur.find("领取|确定|继续", [120, 660, 480, 520])
+                if btn:
+                    cur.click(btn)
+                else:
+                    cur.controller.post_click(360, 1080).wait()
+                time.sleep(0.75)
+                continue
+            claim_btn = cur.find("^领\\s*取$", [520, 195, 185, 845])
+            if not claim_btn:
+                break
+            cur.click(claim_btn)
+            claimed += 1
+            time.sleep(0.85)
+    # 关闭奖励弹窗
+    for _ in range(3):
+        if stop_requested():
+            break
+        cur = Panel(context)
+        if cur.find("恭喜获得|获得奖励|领取成功", [110, 175, 500, 280]):
+            btn = cur.find("领取|确定|继续", [120, 660, 480, 520])
+            if btn:
+                cur.click(btn)
+            else:
+                cur.controller.post_click(360, 1080).wait()
+            time.sleep(0.7)
+            continue
+        if not cur.find("奖励", [220, 100, 280, 85]):
+            break
+        cur.controller.post_click(654, 140).wait()
+        time.sleep(0.6)
+    SESSION.update_task_evidence(
+        "daily_mail_and_rewards",
+        metrics={"首页奖励巡检标签": tabs_checked, "首页奖励领取次数": claimed},
+    )
+    return True
+
+
 try:
     from maa.agent.agent_server import AgentServer
     from maa.custom_action import CustomAction
@@ -102,6 +167,11 @@ try:
     class LtClaimActivity(CustomAction):
         def run(self, context, argv):
             return claim_activity(context)
+
+    @AgentServer.custom_action("LtClaimHomeRewards")
+    class LtClaimHomeRewards(CustomAction):
+        def run(self, context, argv):
+            return claim_home_rewards(context)
 except ImportError:  # pragma: no cover
     pass
 
@@ -169,6 +239,32 @@ def _cleanup_wheel_modals(context, *, stop_auto: bool) -> bool:
             continue
         break
     return bag_full
+
+
+def _resolve_wheel_bag_full(context, page=None) -> int:
+    """在转盘界面遇到「背包已满」弹窗时，直接点击 Row 5「经验合成 -> 去合成」(520, 934) 释放空间后返回转盘。"""
+    if context is None:
+        return 0
+    from agent.actions.warehouse_clean import _run_exp_synthesis_dialog
+
+    cur = page if page is not None else Panel(context)
+    if not cur.find("背包已满|需要清理背包", [180, 130, 360, 120]):
+        return 0
+    # 实测 Row 5（经验合成 -> 去合成）中心坐标为 (520, 934)
+    cur.controller.post_click(520, 934).wait()
+    time.sleep(1.1)
+    synthesized = _run_exp_synthesis_dialog(context, cur.controller)
+    SESSION.add_note(f"转盘途中满包自动经验合成：执行 {synthesized} 轮")
+    # 关闭「背包已满」弹窗回到转盘
+    for _ in range(3):
+        after = Panel(context)
+        if not after.find("背包已满|需要清理背包", [180, 130, 360, 120]):
+            break
+        close_x = after.find(r"[xX×]", [600, 135, 95, 85])
+        if not after.click(close_x):
+            after.controller.post_click(654, 181).wait()
+        time.sleep(0.75)
+    return synthesized
 
 
 def daily_wheel(context):
@@ -269,6 +365,7 @@ def daily_wheel(context):
         return True
     started = False
     bag_full = False
+    bag_clean_attempts = 0
     previous = left
     try:
         page = Panel(context)
@@ -312,6 +409,19 @@ def daily_wheel(context):
                 time.sleep(.75)
                 continue
             if bag_full_prompt(page):
+                if bag_clean_attempts < 2:
+                    bag_clean_attempts += 1
+                    synth_cnt = _resolve_wheel_bag_full(context, page)
+                    if synth_cnt > 0:
+                        # 空间已释放：重置稳态计数并重新尝试启动自动转盘
+                        stable = 0
+                        confirmed = False
+                        last_manual_count = None
+                        resumed = Panel(context)
+                        if wheel_offer(resumed) and toggle_on(resumed.image, 332) is False:
+                            resumed.controller.post_click(332, 1078).wait()
+                            time.sleep(.6)
+                        continue
                 bag_full = True
                 _cleanup_wheel_modals(context, stop_auto=True)
                 break

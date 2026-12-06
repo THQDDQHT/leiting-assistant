@@ -43,21 +43,24 @@ TASK_ENTRY_MAP: dict[str, tuple[str, str]] = {
     "daily_shop_explore": ("Task_ShopAndInterstellar", "商城免费 & 星际探索"),
     "daily_stamina_friends": ("Task_StaminaAndFriends", "体力获取 & 好友收赠"),
     "daily_treasure_hunt": ("Task_TreasureHunt", "免费夺宝（宝箱、转盘与每日星辉）"),
-    "daily_equipment_growth": ("Task_EquipmentGrowth", "盘点主队、设置合成UP及各空间站目标"),
+    "daily_equipment_growth": ("Task_EquipmentGrowth", "每日快速进阶检查（不换装/不改UP）"),
     "warehouse_maintain": ("Task_WarehouseMaintain", "仓库维护（装备合成与经验合成）"),
     "sweep_hero_and_levels": ("Task_HeroAndLevelSweep", "英雄材料 & 主线扫荡"),
     "daily_rotating_events": ("Task_RotatingEvents", "限时活动的每日免费次数与奖励"),
     "sweep_advance_materials": ("Task_AdvanceMaterials", "三星至五星进阶材料补库"),
-    "configure_boss_rewards": ("Task_BossTargets", "设置各站三格奖励与主队装备UP"),
+    "configure_boss_rewards": ("Task_BossTargets", "手动设置各站三格奖励与装备UP（日常不调用）"),
     "sweep_boss_quote": ("Task_BossQuote", "按今日预算核价并结算当前BOSS扫荡框"),
-    "sweep_events_and_boss": ("Task_EventsAndBoss", "三大活动关卡 & BOSS 高两档扫荡"),
-    "team_daily": ("Task_TeamDaily", "战队日常（捐献与征讨）"),
+    "sweep_events_and_boss": ("Task_EventsAndBoss", "三大活动关卡 & BOSS 高两档扫荡（保留用户UP）"),
+    "team_daily": ("Task_TeamDaily", "战队日常（捐献、征讨与阶段/等级领奖）"),
     "challenge_overlimit": ("Task_OverlimitMode", "超限模式（四星座目标补满）"),
-    "challenge_endless": ("Task_EndlessMode", "无尽好友模式（超频换装+买齐6道具+6次闪击）"),
+    "challenge_endless": ("Task_EndlessMode", "无尽好友模式（买齐6道具+祝福+6次闪击，不改预设）"),
     "challenge_endless_group": ("Task_EndlessGroup", "无尽限时小组赛"),
     "challenge_endless_championship": ("Task_EndlessChampionship", "无尽争霸赛"),
     "challenge_cruise": ("Task_DeepSpaceCruise", "星域巡航 & 深空巡航"),
-    "daily_mail_and_rewards": ("Task_MailAndDailyRewards", "邮箱、活跃度与日常领奖"),
+    "challenge_star_tower": ("Task_StarTower", "逐星长阶（每日免费信标与爬塔）"),
+    "challenge_void_rift": ("Task_VoidRift", "虚空裂隙（每日免费密钥与虚空讨伐）"),
+    "challenge_evil_arena": ("Task_EvilArena", "全员恶人竞技场（零钻 debuff 合成）"),
+    "daily_mail_and_rewards": ("Task_MailAndDailyRewards", "邮箱、活跃度与首页四标签领奖"),
     "session_report": ("Task_SessionReport", "生成图文审计战报"),
     "yolo_auto_combat": ("Task_YoloAutoCombat", "实时 GPU YOLO 弹幕躲避自动战斗"),
 }
@@ -243,13 +246,23 @@ class LeitingMcpRuntime:
             checkpoint = self.project_root / "runtime" / f"report_{self._active_job.job_id}.partial.json"
             env["LEITING_JOB_CHECKPOINT"] = str(checkpoint)
             env["LEITING_JOB_ID"] = self._active_job.job_id
+        log_path = self.project_root / "runtime" / "agent_server.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
+                log_path.write_text("", encoding="utf-8")
+            log_file = open(log_path, "ab")
+        except OSError:
+            log_file = None
         proc = self._agent_proc = subprocess.Popen(
             [py_exec, str(agent_main), sock_id],
             cwd=str(self.project_root),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_file if log_file is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_file is not None else subprocess.DEVNULL,
             env=env,
         )
+        if log_file is not None:
+            log_file.close()
         if not client.connect():
             proc.terminate()
             raise RuntimeError("连接内部 AgentServer 失败，请检查 agent/main.py 日志")
@@ -465,11 +478,38 @@ class LeitingMcpRuntime:
                 texts, allow_diamond_spend=allow_diamond_spend, target_text=pattern or ""
             )
             merged_texts = "".join(texts)
-            if not ok and not allow_diamond_spend and points == ((614, 558),):
-                ok = "复活机会" in merged_texts and any(
-                    item["text"] in ("X", "×") and 590 <= item["center"][0] <= 640
-                    and 535 <= item["center"][1] <= 580 for item in items
-                )
+            if not ok and not allow_diamond_spend and "复活机会" in merged_texts:
+                if points == ((614, 558),):
+                    ok = any(
+                        item["text"] in ("X", "×") and 590 <= item["center"][0] <= 640
+                        and 535 <= item["center"][1] <= 580 for item in items
+                    )
+                elif (
+                    len(points) == 1
+                    and "本局还有4次复活机会" in merged_texts.replace(" ", "")
+                    and 441 <= points[0][0] <= 625
+                    and 620 <= points[0][1] <= 690
+                ):
+                    # VIP 首次复活弹窗右侧为免广告免费「复活」按钮（无价格数字/钻石字样），放行免钻点击
+                    ok = any(
+                        441 <= item["center"][0] <= 625
+                        and 620 <= item["center"][1] <= 690
+                        and item["score"] >= 0.62
+                        and re.search(r"复活$|免广告|观看广告|^免费$", item["text"].replace(" ", ""))
+                        and not re.search(r"\d|购买|钻石", item["text"])
+                        for item in items
+                    )
+                elif (
+                    pattern is not None
+                    and roi is not None
+                    and roi[0] >= 440
+                    and (roi[0] + roi[2]) <= 640
+                    and 615 <= roi[1] <= 665
+                    and "本局还有4次复活机会" in merged_texts.replace(" ", "")
+                ):
+                    free_hits = self._observer.recognize(frame, roi=roi, expected=pattern)
+                    if free_hits and not re.search(r"\d|购买|钻石", free_hits[0]["text"]):
+                        ok = True
             if (
                 not ok
                 and not allow_diamond_spend
@@ -1848,19 +1888,21 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
                     "startup_and_home",
                     "daily_shop_explore",
                     "daily_stamina_friends",
-                    "daily_treasure_hunt",
-                    "daily_equipment_growth",
-                    "configure_boss_rewards",
                     "warehouse_maintain",
+                    "daily_equipment_growth",
+                    "daily_treasure_hunt",
                     "sweep_hero_and_levels",
                     "sweep_advance_materials",
                     "sweep_events_and_boss",
                     "team_daily",
                     "challenge_overlimit",
+                    "challenge_endless",
                     "challenge_endless_group",
                     "challenge_endless_championship",
-                    "challenge_endless",
                     "challenge_cruise",
+                    "challenge_star_tower",
+                    "challenge_void_rift",
+                    "challenge_evil_arena",
                     "daily_rotating_events",
                     "daily_mail_and_rewards",
                     "session_report",

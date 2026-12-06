@@ -53,17 +53,51 @@ def _ocr_present(context: Any, controller: Any, expected: str, roi: list[int]) -
     return bool(detail and getattr(detail, "hit", False))
 
 
-def _dismiss_reward_popups(context: Any, controller: Any, max_clicks: int = 5) -> None:
+def _dismiss_reward_popups(context: Any, controller: Any, max_clicks: int = 5) -> int:
+    dismissed = 0
     for _ in range(max_clicks):
         if stop_requested():
             break
         if _ocr_click(context, controller, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|知道了", [120, 640, 480, 560], wait_s=0.9):
+            dismissed += 1
             continue
         if _ocr_present(context, controller, "恭喜获得|获得物品|合成成功", [120, 160, 480, 280]):
             controller.post_click(360, 1080).wait()
             time.sleep(0.8)
+            dismissed += 1
             continue
         break
+    return dismissed
+
+
+def _wait_and_dismiss_synthesis_receipt(context: Any, controller: Any, max_polls: int = 5) -> bool:
+    """等待并关闭「经验合成」后可能延迟弹出的「恭喜获得 -> 领取」弹窗。"""
+    got_receipt = False
+    for poll in range(max_polls):
+        if stop_requested():
+            break
+        if _dismiss_reward_popups(context, controller, max_clicks=4) > 0:
+            got_receipt = True
+            # 再稍等一帧确认没有二次连弹
+            time.sleep(0.45)
+            _dismiss_reward_popups(context, controller, max_clicks=2)
+            return True
+        if poll < max_polls - 1:
+            time.sleep(0.45)
+    return got_receipt
+
+
+def _has_synthesizable_exp_items(context: Any, controller: Any) -> bool | None:
+    """检查当前经验合成标签页中是否存在「合成数量：N (N>0)」的可合成项；无法读取时返回 None。"""
+    import re
+    from agent.recognitions.diamond_price_reco import ocr_region_texts
+
+    controller.post_screencap().wait()
+    texts, _ = ocr_region_texts(context, controller.cached_image, [120, 210, 560, 810])
+    counts = [int(m.group(1)) for t in texts for m in re.finditer(r"合成数量\s*[：:]\s*(\d+)", t)]
+    if not counts:
+        return None
+    return any(c > 0 for c in counts)
 
 
 def _close_modal_until_gone(
@@ -84,25 +118,53 @@ def _close_modal_until_gone(
         _dismiss_reward_popups(context, controller, max_clicks=1)
 
 
-def _run_exp_synthesis_dialog(context: Any, controller: Any) -> int:
-    """在已打开的「经验合成」面板中依次合成魔方合成与残骸合成，返回成功触发次数。"""
+def _run_exp_synthesis_dialog(context: Any, controller: Any, max_rounds_per_tab: int = 12) -> int:
+    """在已打开的「经验合成」面板中依次彻底合成「魔方合成」与「残骸合成」，返回成功触发次数。"""
     synthesized = 0
     for tab_name, tab_roi in (
         ("魔方合成", [15, 1030, 185, 95]),
         ("残骸合成", [180, 1030, 185, 95]),
     ):
-        _ocr_click(context, controller, tab_name, tab_roi, wait_s=0.7)
+        if stop_requested():
+            break
+        # 切换标签前先清干净上一轮延迟弹出的「恭喜获得」，避免挡住标签或「合成」按钮
+        _dismiss_reward_popups(context, controller, max_clicks=4)
         for _ in range(3):
+            if _ocr_click(context, controller, tab_name, tab_roi, wait_s=0.75):
+                break
+            _dismiss_reward_popups(context, controller, max_clicks=2)
+            time.sleep(0.4)
+
+        no_receipt_streak = 0
+        for _ in range(max_rounds_per_tab):
             if stop_requested():
                 break
-            if not _ocr_click(context, controller, "^合成$", [400, 1030, 260, 105], wait_s=1.5):
+            _dismiss_reward_popups(context, controller, max_clicks=3)
+            can_synth = _has_synthesizable_exp_items(context, controller)
+            if can_synth is False:
                 break
-            synthesized += 1
-            _dismiss_reward_popups(context, controller)
+            if not _ocr_click(context, controller, "^合\\s*成$", [400, 1030, 260, 105], wait_s=1.1):
+                # 若被延迟弹窗遮挡，清理后重试一次
+                if _dismiss_reward_popups(context, controller, max_clicks=3) > 0:
+                    if not _ocr_click(context, controller, "^合\\s*成$", [400, 1030, 260, 105], wait_s=1.1):
+                        break
+                else:
+                    break
+            got_receipt = _wait_and_dismiss_synthesis_receipt(context, controller, max_polls=5)
+            if got_receipt:
+                synthesized += 1
+                no_receipt_streak = 0
+            else:
+                # 若合成按钮已变灰无反应，避免空转
+                no_receipt_streak += 1
+                if can_synth is True and no_receipt_streak == 1:
+                    synthesized += 1
+                if no_receipt_streak >= 2:
+                    break
     # 关闭经验合成面板（实测蓝 X 在 (654, 140)）
-    _dismiss_reward_popups(context, controller)
+    _dismiss_reward_popups(context, controller, max_clicks=4)
     _close_modal_until_gone(context, controller, "经验合成", [200, 100, 320, 80], (654, 140))
-    _dismiss_reward_popups(context, controller)
+    _dismiss_reward_popups(context, controller, max_clicks=3)
     return synthesized
 
 

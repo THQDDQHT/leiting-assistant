@@ -845,11 +845,10 @@
             240,
             75
         ],
-        "action": "DoNothing",
+        "action": "Custom",
+        "custom_action": "LtClaimHomeRewards",
         "post_wait_freezes": 400,
         "next": [
-            "[JumpBack]Popup_RewardClaim",
-            "[JumpBack]HomeReward_ClaimDaily",
             "DailyRewards_Finish"
         ]
     },
@@ -904,8 +903,16 @@
             "label": "限时活动免费次数与奖励"
         },
         "next": [
-            "Rotating_Home",
+            "[JumpBack]Session_InitConfig",
+            "[JumpBack]Popup_LoginQrRequired",
+            "[JumpBack]Popup_NetworkReconnect",
             "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_TreasureChestTap",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
+            "Rotating_Home",
             "[JumpBack]Router_ClickHomeButton",
             "[JumpBack]Router_ClickBackButton"
         ]

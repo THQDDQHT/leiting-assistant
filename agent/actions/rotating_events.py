@@ -194,9 +194,26 @@ def run_starmap(context, page, metrics):
     metrics["星图奖励回执"]=receipts
 
 
+def _clear_blocking_popups(context, max_steps: int = 5):
+    page = Panel(context)
+    for _ in range(max_steps):
+        if stop_requested():
+            break
+        if reward(context, page):
+            page = screen(context, .7)
+            continue
+        if page.find("点击屏幕继续|点击任意位置继续", [80, 820, 560, 420]):
+            page.controller.post_click(360, 1080).wait()
+            page = screen(context, .7)
+            continue
+        break
+    return page
+
+
 def run_events(context):
     metrics={}
-    page=run_thunder(context,Panel(context),metrics)
+    page = _clear_blocking_popups(context)
+    page=run_thunder(context,page,metrics)
     if not stop_requested():
         run_starmap(context,page,metrics)
     done=(metrics.get("惊雷入阵") in ("未开放","每日免费档已售罄","免费档领取成功","免费档由可领变为已售罄")

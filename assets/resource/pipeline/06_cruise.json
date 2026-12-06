@@ -82,12 +82,12 @@
         "action": "Custom",
         "custom_action": "LtCruiseDirectorAction",
         "custom_action_param": {
-            "max_nodes_per_run": 20,
+            "max_nodes_per_run": 8,
             "strategy": "priority",
             "build_preset": "hit_tank",
-            "battle_timeout_seconds": 600,
+            "battle_timeout_seconds": 300,
             "poll_hz": 6.0,
-            "allow_40_diamond_revive": true,
+            "allow_40_diamond_revive": false,
             "allowed_revive_costs": [
                 20,
                 40

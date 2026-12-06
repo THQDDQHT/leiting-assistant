@@ -119,6 +119,25 @@
   - `daily_panel.py` 活跃度匹配 PP-OCRv5 漏字 `'一?键领取'`，`rotating_events.py` 改为双帧核验 `免费` 档、兼容 `vortex_count` 的 `+`/`×` 与单抽左键 `确定` `(177,1077)`（排除右侧 `再抽1次`）。
 - **验证状态**：Mac `check_project.py` 全过 + `pytest` 87 passed；Windows `THQD` `check_project.py` 全过 + `pytest` 85 passed / 2 skipped + `pack_for_mfa.py` 已同步至 `mfa\`。
 
+### 2026-12-06 停用自动换装、7 项日常根因修复与三大零钻玩法上线（已实机验证）
+
+- **用户核心偏好固化（严禁越权养成）**：
+  - **彻底删除自动换装**：删除 `equipment_growth.py` 中的 `equip_first_team()`、`todays_targets()` 返回空、停用合成 UP / BOSS UP / 无尽预设覆盖与星辉消费（`equip_preset_mode` 默认全面改为 `"off"`，`boss_daily.run_boss(..., configure_up=False)`）；
+  - **`daily_equipment_growth` 重构为「每日快速进阶检查」**：仅扫描 `仓库 -> 背包 -> 快速进阶` 4 个页签（战机/装甲/副武器/僚机），按行内蓝色缩略图像素预过滤（`row_has_blue_thumbnail`、`blue_ratio >= 0.40`）将全检查耗时由 `327s` 压至 `45s`，支持多卡紫装合成预览（`purple_output()` 兼容 `x1 in (326, 272, 218)`）与经验/金币校验；实机核验 4 槽装备（`群星意志+10 / 守月魔殇+7 / 超旋奇点+5 / 集束光刃+5`）0 改动。
+- **7 项日常缺陷实机根治**：
+  1. **背包满自救与经验合成**：`warehouse_clean._run_exp_synthesis_dialog` 提升至 `max_rounds_per_tab=12`，增加延迟到账轮询 `_wait_and_dismiss_synthesis_receipt` 与合成前可合成检测；`daily_wheel` 遇 `背包已满` 调用 `_resolve_wheel_bag_full()` 现场清理后无缝续转；`daily_full` 顺序将 `warehouse_maintain` 提前至 `daily_treasure_hunt` 之前。
+  2. **BOSS 扫荡价格 ROI 防串数**：`boss_daily.read_quote` 收缩 `roi_w=58` 并按黄色体力图标位置动态截断，根除右侧体力 `37` 与钻价 `50` 拼成 `5037` 误判。
+  3. **战队征讨弹窗、伤害箱浮窗与等级奖励**：`team_daily` 新增 `_close_quick_sweep_modal_if_open` 校验标题再关 `X (654,319)`；已打绿勾的 15M/30M/50M 伤害箱直接跳过；`_dismiss_team_popups` 优先识别只读物品详情窗（`类型` + `介绍/消耗品`）并点 `(608,274)` 关闭，不误当花钻弹窗阻断 `_claim_level_rewards_modal`；实机验证自动领取 `Lv 10` 征讨奖励（+40 钻）。
+  4. **首页「奖励」4 页签全扫与轮换活动防阻断**：新增 `LtClaimHomeRewards` 顺序清领 `日常/任务/成就/活动` 4 页签；`Task_RotatingEvents` 补全奖励弹窗 `[JumpBack]` 与入口清窗；`endless_director` 买祝福后轮询等待淡黑动画退去再检橙色 `闪击`。
+  5. **AgentServer 日志与 VIP 免费复活护栏**：`mcp_server.py` 将 `AgentServer` 子进程 stdout/stderr 重定向至 `runtime/agent_server.log`；原子防扣钻护栏精准放行右侧 VIP 免费复活（`441..625, 620..690`，无数字/钻石/购买）。
+  6. **MaaFramework v5 句柄失效根因确认**：日志定位二次访问 `context.tasker.controller`（如 `Panel(context)` 内部重取）会导致旧代理句柄 `controller not found [controller_id=]` 并永久卡死 IPC；已在 `daily_panel.Panel(context, controller=None)`、`equipment_growth`、`quick_evolution` 全链路单句柄透传。
+  7. **深空巡航单轮预算收敛**：`06_cruise.json` 调优为 `max_nodes_per_run=8`、`battle_timeout_seconds=300`、`allow_40_diamond_revive=false`。
+- **新增 3 个严格零钻日常玩法模块（均已在 `TASK_ENTRY_MAP` / `interface.json` / `05_challenges.json` 注册）**：
+  - `challenge_void_rift`（**虚空裂隙**，`agent/actions/void_rift_director.py`）：双帧护栏领取 `秘钥工坊` 每日免费礼包（`10 钻 + 5 限时密钥`，实机成功清红点）+ `虚空讨伐` 限时匹配（超时安全退出）+ `裂隙远征令` 免费任务（严禁 98 元解锁）。
+  - `challenge_star_tower`（**逐星长阶**，`agent/actions/star_tower_director.py`）：领取每日免费 `×5` 逐星信标（实机 `94→99` 清红点）+ `yolo_pilot` 自动消除开局「本关特性 / 点击任意区域开始游戏」暗化遮罩 + GPU YOLO 实打（实测 `21.2 FPS`），仅允许 VIP 免费复活，战败自动返还信标并安全停手。
+  - `challenge_evil_arena`（**全员恶人竞技场**，`agent/actions/evil_arena_director.py`）：从首页右上角展开活动横幅进入（识别 PP-OCRv5 `全员怒`），安全核对并跳过未达标声望里程碑，处理「预设装备失效 -> 继续战斗」弹窗；接入 PVP 双人 HUD 实时 YOLO 避弹、`免费复活 (495,830)` 自动触发，以及基于 TapTap 实测配方的有状态 debuff 合成规划器 `EvilArenaEquationPlanner`（三卡真实坐标 `y=310..570`、中心 `y=440`，实机卡名别名 `畸变战机`/`装甲敌机`/`精神攻击`/`爆弹迟滞`）；实机单局 1671 帧 GPU YOLO 避弹、零重复选卡 13 次（`小兵血量→导弹→陨石→陨石血量→陨石血量→陨石数量→小兵血量→弹幕→BOSS血量→重伤`），全程 0 钻支出。
+- **双端验证状态（2026-12-06）**：Mac `check_project.py` 通过、`pytest` **98 passed**；THQD `check_project.py` 通过、`pytest` **96 passed, 2 skipped**、`pack_for_mfa.py` 已同步 `install\`，实机全程 `diamond_budget=0` 验证总扣钻 `0`、净赚 `+120` 钻（`27187 -> 27307`）。
+
 ## 关键业务约束（从用户需求继承）
 
 - **无尽赛事范围**：好友竞赛、无尽限时小组赛和无尽争霸赛已获用户授权。跳过世界竞赛和其他 PVP 入口。

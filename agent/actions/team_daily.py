@@ -39,6 +39,22 @@ def _click_ocr(context: Any, controller: Any, expected: str, roi: list[int], wai
     return False
 
 
+def _has_green_check_bgr(image: Any, cx: int, cy: int, half: int = 28) -> bool:
+    """判断宝箱/里程碑图标中心附近是否已打绿色对勾（已领取）。"""
+    import numpy as np
+
+    if not isinstance(image, np.ndarray) or image.ndim != 3:
+        return False
+    h, w = image.shape[:2]
+    y1, y2 = max(0, cy - half), min(h, cy + half)
+    x1, x2 = max(0, cx - half), min(w, cx + half)
+    if y2 <= y1 or x2 <= x1:
+        return False
+    patch = image[y1:y2, x1:x2, :3].astype(int)
+    b, g, r = patch.transpose(2, 0, 1)
+    return bool(((g > 155) & ((g - r) > 55) & ((g - b) > 55)).mean() > 0.06)
+
+
 def _dismiss_team_popups(context: Any, controller: Any, max_steps: int = 5) -> None:
     for _ in range(max_steps):
         if stop_requested():
@@ -49,7 +65,13 @@ def _dismiss_team_popups(context: Any, controller: Any, max_steps: int = 5) -> N
         controller.post_screencap().wait()
         img = controller.cached_image
         body, _ = ocr_region_texts(context, img, [80, 340, 560, 340])
-        if any(k in "".join(body) for k in ("钻石", "购买", "花费", "消费", "充值")):
+        merged_body = "".join(body)
+        # 优先识别只读物品详情浮窗（如点到已领「钻石/钥匙」宝箱弹出的「类型: 消耗品 / 介绍: ...」），绝不误判为花钻确认框
+        if "类型" in merged_body and ("介绍" in merged_body or "消耗品" in merged_body):
+            controller.post_click(608, 274).wait()
+            time.sleep(0.55)
+            continue
+        if any(k in merged_body for k in ("钻石", "购买", "花费", "消费", "充值")):
             if _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 260], wait_s=0.8):
                 continue
             break
@@ -125,12 +147,16 @@ try:
                     SESSION.update_task_evidence("team_daily", status="incomplete", message="未确认征讨入口")
 
             ev_img = capture_task_evidence_image(controller, "team_daily", "done")
-            total_ops = coin_donates + diamond_donates + boss_sweeps + boss_battles
+            prior = SESSION.task_results.get("team_daily")
+            level_claimed = int(prior.metrics.get("征讨等级奖励领取", 0)) if prior else 0
+            chest_claimed = int(prior.metrics.get("伤害宝箱领取", 0)) if prior else 0
+            total_ops = coin_donates + diamond_donates + boss_sweeps + boss_battles + level_claimed + chest_claimed
             msg = (
                 f"金币捐献 {coin_donates} 次，钻石捐献 {diamond_donates} 次，"
                 f"BOSS征讨扫荡 {boss_sweeps} 次，出击 {boss_battles} 场"
             )
-            prior = SESSION.task_results.get("team_daily")
+            if chest_claimed or level_claimed:
+                msg += f"，领伤害箱 {chest_claimed} 个、等级奖励 {level_claimed} 次"
             if prior and prior.metrics.get("征讨跳过原因"):
                 msg += "；" + str(prior.metrics["征讨跳过原因"])
             SESSION.add_note(f"战队日常：{msg}")
@@ -226,6 +252,56 @@ try:
             return coin_done, diamond_done
 
         @staticmethod
+        def _close_quick_sweep_modal_if_open(context: Any, controller: Any) -> None:
+            """仅当确认「快速扫荡」弹窗仍在时才点击其关闭 X (654, 319)，避免误触下层「奖励等级」宝箱。"""
+            controller.post_screencap().wait()
+            hits = _collect_ocr_boxes(context, controller.cached_image, "快速扫荡", [230, 285, 260, 75])
+            if any("快速扫荡" in h[4] for h in hits):
+                controller.post_click(654, 319).wait()
+                time.sleep(0.55)
+
+        @staticmethod
+        def _claim_level_rewards_modal(context: Any, controller: Any) -> int:
+            """点击右上角「奖励等级」宝箱 (640, 315)，领取「战队征讨奖励」弹窗中所有可领奖励后关闭。"""
+            claimed = 0
+            _dismiss_team_popups(context, controller, max_steps=4)
+            for _ in range(2):
+                controller.post_screencap().wait()
+                if _collect_ocr_boxes(context, controller.cached_image, "战队征讨奖励", [200, 95, 320, 80]):
+                    break
+                controller.post_click(640, 315).wait()
+                time.sleep(1.0)
+            for _ in range(8):
+                if stop_requested():
+                    break
+                _dismiss_team_popups(context, controller, max_steps=3)
+                controller.post_screencap().wait()
+                img = controller.cached_image
+                if not _collect_ocr_boxes(context, img, "战队征讨奖励", [200, 95, 320, 80]):
+                    break
+                claim_hits = _collect_ocr_boxes(context, img, "^领\\s*取$", [520, 175, 175, 865])
+                active_hit = next(
+                    (h for h in claim_hits if is_orange_button_active_bgr(img, [h[0] - 25, h[1] - 18, h[2] + 50, h[3] + 36])),
+                    None,
+                )
+                if not active_hit:
+                    break
+                cx, cy, cw, ch, _ = active_hit
+                controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                claimed += 1
+                time.sleep(0.85)
+                _dismiss_team_popups(context, controller, max_steps=3)
+            for _ in range(3):
+                if stop_requested():
+                    break
+                controller.post_screencap().wait()
+                if not _collect_ocr_boxes(context, controller.cached_image, "战队征讨奖励", [200, 95, 320, 80]):
+                    break
+                controller.post_click(654, 140).wait()
+                time.sleep(0.6)
+            return claimed
+
+        @staticmethod
         def _run_boss_expedition(
             context: Any,
             controller: Any,
@@ -254,8 +330,7 @@ try:
                     cnt_texts, _ = ocr_region_texts(context, img, [180, 705, 360, 65])
                     rem = parse_remaining_count(" ".join(cnt_texts))
                     if rem is not None and rem <= 0:
-                        controller.post_click(654, 319).wait()
-                        time.sleep(0.6)
+                        LtTeamDailyAction._close_quick_sweep_modal_if_open(context, controller)
                         break
                     dialog = img
                 else:
@@ -304,8 +379,7 @@ try:
                             or any(k in offer + "".join(cost) for k in ("钻石", "购买", "充值"))):
                         SESSION.add_note("征讨扫荡按钮或扫荡券消耗未核实，保留剩余挑战次数")
                         if is_quick_dialog:
-                            controller.post_click(654, 319).wait()
-                            time.sleep(0.5)
+                            LtTeamDailyAction._close_quick_sweep_modal_if_open(context, controller)
                         break
                     x, y, w, h, _ = button[0]
                     controller.post_click(x + w // 2, y + h // 2).wait()
@@ -324,14 +398,12 @@ try:
                             sweeps += rem - after
                             SESSION.update_task_evidence("team_daily", metrics={"征讨扫荡": sweeps, "征讨剩余": after})
                             if after <= 0 and is_quick_dialog:
-                                controller.post_click(654, 319).wait()
-                                time.sleep(0.5)
+                                LtTeamDailyAction._close_quick_sweep_modal_if_open(context, controller)
                             break
                     else:
                         SESSION.add_note("征讨扫荡后剩余次数未减少，停止本轮征讨")
                         if is_quick_dialog:
-                            controller.post_click(654, 319).wait()
-                            time.sleep(0.5)
+                            LtTeamDailyAction._close_quick_sweep_modal_if_open(context, controller)
                         break
                     continue
 
@@ -379,22 +451,47 @@ try:
                 battles += 1
                 SESSION.update_task_evidence("team_daily", metrics={"征讨出击": battles})
 
-            # 尝试点击 3 个当日伤害里程碑奖励（15M / 30M / 50M）
+            # 确保退回到征讨主界面后再读剩余次数、领 15M/30M/50M 宝箱与「奖励等级」阶段奖励
+            LtTeamDailyAction._close_quick_sweep_modal_if_open(context, controller)
+            for _ in range(2):
+                controller.post_screencap().wait()
+                if _collect_ocr_boxes(context, controller.cached_image, "战队征讨奖励", [200, 95, 320, 80]):
+                    controller.post_click(654, 140).wait()
+                    time.sleep(0.6)
+                else:
+                    break
             controller.post_screencap().wait()
             counts, _ = ocr_region_texts(context, controller.cached_image, [160, 1085, 400, 65])
             remaining = parse_remaining_count(" ".join(counts))
-            SESSION.update_task_evidence(
-                "team_daily", status="incomplete" if remaining != 0 else None,
-                metrics={"征讨剩余": remaining},
-            )
+            chest_claimed = 0
             for chest_xy in ((312, 1020), (455, 1020), (596, 1020)):
                 if stop_requested():
                     break
+                controller.post_screencap().wait()
+                if _has_green_check_bgr(controller.cached_image, chest_xy[0], chest_xy[1]):
+                    continue
                 controller.post_click(chest_xy[0], chest_xy[1]).wait()
                 time.sleep(0.7)
-                _dismiss_team_popups(context, controller, max_steps=2)
+                controller.post_screencap().wait()
+                after_c = controller.cached_image
+                mid_c, _ = ocr_region_texts(context, after_c, [80, 220, 560, 480])
+                if any(k in "".join(mid_c) for k in ("恭喜获得", "获得奖励")):
+                    chest_claimed += 1
+                _dismiss_team_popups(context, controller, max_steps=3)
 
-            # 返回战队主界面
+            level_rewards_claimed = LtTeamDailyAction._claim_level_rewards_modal(context, controller)
+            SESSION.update_task_evidence(
+                "team_daily",
+                status="incomplete" if remaining != 0 else None,
+                metrics={
+                    "征讨剩余": remaining,
+                    "伤害宝箱领取": chest_claimed,
+                    "征讨等级奖励领取": level_rewards_claimed,
+                },
+            )
+
+            # 返回战队主界面（确保无弹窗残留后点击返回）
+            _dismiss_team_popups(context, controller, max_steps=3)
             _click_ocr(context, controller, "返\\s*回", [540, 1170, 180, 110], wait_s=1.0)
             return sweeps, battles
 
