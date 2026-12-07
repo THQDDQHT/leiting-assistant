@@ -119,12 +119,15 @@ def event_shop(context, page):
                     if saw_sold_out:
                         claimed, status = 2, "免费档由可领变为已售罄"
                 break
-        if any(b[4].strip() == "已售罄" for b in page.within([465, 565, 245, 566])) or any(
-            re.fullmatch(r"每日限量[：:]\s*0", b[4].strip()) for b in page.within([455, 565, 250, 566])
+        if any(
+            any(tok in b[4].strip() for tok in ("已售罄", "已领取", "售罄"))
+            for b in page.within([455, 555, 255, 580])
+        ) or any(
+            re.search(r"每日限量[：:]?\s*0(?:/\d+)?", b[4].strip()) for b in page.within([440, 555, 270, 580])
         ):
             status = "每日免费档已售罄"
             break
-        page.controller.post_swipe(392, 1130, 392, 640, 490).wait()
+        page.controller.post_swipe(392, 1080, 392, 690, 560).wait()
     page = _drain_reward_popups(context, screen(context))
     if _is_thunder_shop_open(page):
         page.controller.post_click(650, 504).wait()
@@ -253,7 +256,7 @@ def run_starmap(context, page, metrics):
     for _ in range(5):
         if stop_requested():
             break
-        page=screen(context)
+        page = _drain_reward_popups(context, screen(context))
         if not page.find("点击光点可查看任务",[369,320,304,111]):
             break
         # The selected page diamond in the bottom pager is gold.
@@ -273,21 +276,31 @@ def run_starmap(context, page, metrics):
         for x,y in map_points(page.image):
             if stop_requested():
                 break
-            current=screen(context,.2)
+            current = _drain_reward_popups(context, screen(context, .25))
             if not current.find("点击光点可查看任务",[369,320,304,111]):
                 break
             current.controller.post_click(x,y).wait()
-            current=screen(context)
-            if reward(context,current):
-                receipts+=1
-            elif current.find("已领取|前往",[330,797,302,355]):
-                current.controller.post_click(339,540).wait()
+            claimed_point = False
+            for _ in range(3):
+                current = screen(context, .6)
+                if reward(context, current):
+                    receipts += 1
+                    claimed_point = True
+                    current = _drain_reward_popups(context, screen(context, .65))
+                    break
+                if current.find("已领取|前往", [330, 797, 302, 355]):
+                    current.controller.post_click(339, 540).wait()
+                    break
+                if current.find("点击光点可查看任务", [369, 320, 304, 111]):
+                    break
+            if claimed_point:
+                time.sleep(0.25)
         if idx >= 4:
             break
-        page=screen(context)
+        page = _drain_reward_popups(context, screen(context))
         page.controller.post_click(688,738).wait()
-    for _ in range(3):
-        page=screen(context, .45)
+    for _ in range(4):
+        page = _drain_reward_popups(context, screen(context, .5))
         if not page.find("点击光点可查看任务",[369,320,304,111]):
             break
         if not page.click(page.find("返回",[538,1151,178,129])):

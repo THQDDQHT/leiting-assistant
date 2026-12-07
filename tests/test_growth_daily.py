@@ -36,9 +36,9 @@ def test_growth_targets_only_needed_components_and_observed_shop_offers():
 
 def test_named_daily_budget_only_allows_approved_spending():
     run=RuntimeSession(run_id="daily_stamina_20261203")
-    for kind in ("stamina","treasure_wheel","boss_sweep"):
+    for kind in ("stamina","treasure_wheel","boss_sweep","boss_single","overlimit_max","overlimit_max_draco","overlimit_max_draco_revive","deep_space_cruise_revive"):
         assert run.allows_spend(kind)
-    for kind in ("revive","refresh_wheel","endless_supply","team_donate"):
+    for kind in ("revive","refresh_wheel","endless_supply","team_donate","challenge_endless_group_revive"):
         assert not run.allows_spend(kind)
 
 def test_unknown_stock_allows_reversible_up_but_leaves_starlight_unspent():

@@ -17,10 +17,12 @@ def test_daily_stamina_ledger_is_shared_and_rejects_other_spending(tmp_path):
     run.record_spend("stamina", 50)
     resumed = LeitingMcpRuntime(project_root=tmp_path)._open_run(key, None, True)
     assert resumed.diamonds_spent == 50
-    for kind in ("overlimit_max", "revive", "team_donate", "endless_supply"):
+    resumed.record_spend("overlimit_max_draco", 200)
+    assert resumed.diamonds_spent == 250
+    for kind in ("revive", "team_donate", "endless_supply", "challenge_endless_group_revive"):
         with pytest.raises(RuntimeError, match="仅限购买体力"):
             resumed.reserve_spend(kind, 20)
-    assert len(run.spend_records) == 1
+    assert len(run.spend_records) == 2
 
 
 def test_cruise_prompts_and_boss_ticket_cost_from_game_log():

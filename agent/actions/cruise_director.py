@@ -158,15 +158,21 @@ def find_cruise_targets_bgr(image_bgr: Any) -> list[CruiseTarget]:
     # 优先选离画面中心最近、最易直接打开的红骷髅节点
     targets.sort(key=lambda t: (abs(t.x - 360) + abs(t.y - 640)))
 
-    # 2) 金色 BOSS 菱形底座（高饱和橙黄：R>210, G>140, B<85）
-    gold_mask = (r > 210.0) & (g > 140.0) & (b < 85.0) & ((r - b) > 130.0)
+    # 2) 金色 BOSS 菱形底座（兼容脉冲亮暗帧 R>180, G>110, B<90，并剔除黑洞白炽吸积盘邻域假阳性）
+    gold_mask = (r > 180.0) & (g > 110.0) & (b < 90.0) & ((r - b) > 105.0) & ((r - g) > 35.0)
     gold_clusters = _cluster_mask_centroids(
-        gold_mask, x_offset=x0, y_offset=y0, cell_size=36, min_pixels=75, merge_radius=100
+        gold_mask, x_offset=x0, y_offset=y0, cell_size=36, min_pixels=70, merge_radius=100
     )
-    gold_targets = [
-        CruiseTarget(kind="boss_gold", x=cx, y=cy, score=cnt)
-        for cx, cy, cnt in gold_clusters
-    ]
+    gold_targets: list[CruiseTarget] = []
+    for cx, cy, cnt in gold_clusters:
+        px0, px1 = max(0, cx - 55), min(w, cx + 55)
+        py0, py1 = max(0, cy - 55), min(h, cy + 55)
+        patch = image_bgr[py0:py1, px0:px1].astype(np.float32)
+        pb, pg, pr = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        white_hot = int(np.count_nonzero((pr > 235.0) & (pg > 195.0) & (pb > 135.0)))
+        if white_hot >= 25:
+            continue
+        gold_targets.append(CruiseTarget(kind="boss_gold", x=cx, y=cy, score=cnt))
     gold_targets.sort(key=lambda t: t.score, reverse=True)
     targets.extend(gold_targets)
     return targets
@@ -190,6 +196,7 @@ try:
             allowed_revive_costs = [int(c) for c in param.get("allowed_revive_costs", [20, 40])]
             battle_timeout_s = float(param.get("battle_timeout_seconds", 600.0))
             poll_hz = float(param.get("poll_hz", 6.0))
+            max_defeat_retries = max(0, int(param.get("max_defeat_retries", 1)))
 
             controller = context.tasker.controller
             blocked = ""
@@ -197,8 +204,18 @@ try:
             equations_total = 0
             pan_attempts = 0
             empty_scans = 0
+            defeat_retries_used = 0
+            skull_sweep_step = 0
+            before_targets_count: int | None = None
+            pan_directions = (
+                (150, 620, 580, 620),  # 镜头左移（查左侧视野外红骷髅）
+                (580, 620, 150, 620),  # 镜头右移
+                (580, 620, 150, 620),  # 镜头继续右移回正/偏右
+                (360, 280, 360, 820),  # 镜头上移
+                (360, 820, 360, 280),  # 镜头下移
+            )
 
-            for _ in range(max_nodes * 4 + 10):
+            for _ in range(max_nodes * 5 + 14):
                 if stop_requested():
                     break
                 if nodes_cleared >= max_nodes:
@@ -238,6 +255,9 @@ try:
                     if blocked:
                         break
 
+                    effective_40_revive = bool(
+                        allow_40_revive and SESSION.allows_spend("deep_space_cruise_revive")
+                    )
                     outcome = run_single_battle(
                         context,
                         controller=controller,
@@ -246,7 +266,7 @@ try:
                         wait_combat_start_seconds=20.0,
                         poll_hz=poll_hz,
                         cfg=PilotConfig(),
-                        allow_40_revive=allow_40_revive,
+                        allow_40_revive=effective_40_revive,
                         allowed_revive_costs=allowed_revive_costs,
                         handle_cruise_equations=True,
                         equation_strategy=strategy,
@@ -257,6 +277,17 @@ try:
 
                     if not outcome.started or outcome.result not in ("victory", "settled"):
                         if outcome.result == "defeat":
+                            if defeat_retries_used < max_defeat_retries and not stop_requested():
+                                defeat_retries_used += 1
+                                logger.info(
+                                    "巡航节点战败，准备执行第 %d/%d 次重试",
+                                    defeat_retries_used,
+                                    max_defeat_retries,
+                                )
+                                self._handle_post_node_popups(
+                                    context, controller, strategy=strategy, build_preset=build_preset
+                                )
+                                continue
                             blocked = "战斗失败，节点未攻克"
                         else:
                             blocked = f"节点未确认攻克：{outcome.result} {outcome.note}"
@@ -265,20 +296,40 @@ try:
                         context, controller, strategy=strategy, build_preset=build_preset,
                     )
                     equations_total += post_eq
-                    if outcome.result != "victory" and post_eq == 0 and outcome.equations_picked == 0:
+                    target_reduced = False
+                    if before_targets_count is not None:
+                        controller.post_screencap().wait()
+                        after_img = controller.cached_image
+                        after_top, _ = ocr_region_texts(context, after_img, [140, 0, 440, 70])
+                        after_bot, _ = ocr_region_texts(context, after_img, [0, 1020, 620, 180])
+                        after_map_txt = "".join(after_top) + "".join(after_bot)
+                        if any(k in after_map_txt for k in ("本期巡航", "巡航战力", "方程重置", "作战代理")):
+                            target_reduced = len(find_cruise_targets_bgr(after_img)) < before_targets_count
+                    before_targets_count = None
+                    if outcome.result != "victory" and post_eq == 0 and outcome.equations_picked == 0 and not target_reduced:
                         blocked = "已结算，未读到节点胜利凭证"
                         break
 
                     nodes_cleared += 1
+                    defeat_retries_used = 0
+                    skull_sweep_step = 0
                     continue
 
-                # 4) 清理挡路奖励/确认弹窗
+                # 4) 清理挡路奖励/确认弹窗（含无按钮的「恭喜获得」空白处关闭浮层）
                 pop = _collect_ocr_boxes(
-                    context, image, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了", [100, 660, 560, 520]
+                    context,
+                    image,
+                    "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
+                    [100, 660, 560, 520],
                 )
                 if pop:
                     px, py, pw, ph, _ = pop[0]
                     controller.post_click(px + pw // 2, py + ph // 2).wait()
+                    time.sleep(0.9)
+                    continue
+                mid_txts, _ = ocr_region_texts(context, image, [120, 180, 480, 360])
+                if any(k in "".join(mid_txts) for k in ("恭喜获得", "获得奖励", "CONGRATULATIONS")):
+                    controller.post_click(360, 1080).wait()
                     time.sleep(0.9)
                     continue
 
@@ -290,20 +341,36 @@ try:
                     SESSION.add_note("巡航调度器未检测到巡航星图或跃迁入口，安全退出")
                     break
 
-                # 扫描星图上未击败红骷髅与金色 BOSS 节点
+                # 扫描星图上未击败红骷髅与金色 BOSS 节点（打 BOSS 前必须先四向巡视确认无视野外红骷髅守卫）
                 targets = find_cruise_targets_bgr(image)
-                if not targets:
+                skulls = [t for t in targets if t.kind == "red_skull"]
+                bosses = [t for t in targets if t.kind == "boss_gold"]
+
+                if skulls:
+                    skull_sweep_step = 0
+                    empty_scans = 0
+                    chosen_list = skulls
+                elif skull_sweep_step < len(pan_directions):
+                    sx1, sy1, sx2, sy2 = pan_directions[skull_sweep_step]
+                    skull_sweep_step += 1
+                    controller.post_swipe(sx1, sy1, sx2, sy2, 450).wait()
+                    time.sleep(1.0)
+                    continue
+                elif bosses:
+                    empty_scans = 0
+                    chosen_list = bosses
+                else:
                     empty_scans += 1
-                    if empty_scans >= 3:
-                        SESSION.add_note("巡航星图未发现剩余可挑战节点，本轮结束")
+                    if empty_scans >= 2:
+                        SESSION.add_note("巡航星图四向巡视后未发现剩余可挑战节点，本轮结束")
                         break
-                    # 轻微滑动星图查找视野外节点
-                    controller.post_swipe(560, 620, 180, 620, 450).wait()
+                    sx1, sy1, sx2, sy2 = pan_directions[empty_scans % len(pan_directions)]
+                    controller.post_swipe(sx1, sy1, sx2, sy2, 450).wait()
                     time.sleep(1.0)
                     continue
 
-                empty_scans = 0
-                target = targets[0]
+                before_targets_count = len(targets)
+                target = chosen_list[0]
                 logger.info("巡航选中目标：%s @ (%d, %d)", target.kind, target.x, target.y)
                 controller.post_click(target.x, target.y).wait()
                 time.sleep(1.5)
@@ -355,11 +422,20 @@ try:
                     time.sleep(1.0)
                     continue
                 pop = _collect_ocr_boxes(
-                    context, img, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了", [100, 660, 560, 520]
+                    context,
+                    img,
+                    "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
+                    [100, 660, 560, 520],
                 )
                 if pop:
                     x, y, w, h, _ = pop[0]
                     controller.post_click(x + w // 2, y + h // 2).wait()
+                    clean_map_streak = 0
+                    time.sleep(0.9)
+                    continue
+                mid_txts, _ = ocr_region_texts(context, img, [120, 180, 480, 360])
+                if any(k in "".join(mid_txts) for k in ("恭喜获得", "获得奖励", "CONGRATULATIONS")):
+                    controller.post_click(360, 1080).wait()
                     clean_map_streak = 0
                     time.sleep(0.9)
                     continue
@@ -391,14 +467,12 @@ try:
                 ):
                     time.sleep(0.9)
                     continue
-                # 关闭节点详情弹窗白 X (656, 118)
-                if _collect_ocr_boxes(context, img, "挑\\s*战", [180, 1055, 360, 115]):
+                # 关闭节点详情弹窗白 X (656, 118)（严格整词匹配，绝不在其他页面的普通挑战/超限挑战上误点右上角寻宝）
+                if _collect_ocr_boxes(context, img, "^挑\\s*战$|^出\\s*击$", [180, 1055, 360, 115]):
                     controller.post_click(656, 118).wait()
                     time.sleep(0.9)
                     continue
                 if _collect_ocr_boxes(context, img, "闯关模式", [350, 1080, 370, 190]):
-                    return
-                if _collect_ocr_boxes(context, img, "^首页$", [0, 70, 120, 110]):
                     return
                 back = _collect_ocr_boxes(context, img, "返\\s*回", [540, 1170, 180, 110])
                 if back:
@@ -406,6 +480,12 @@ try:
                     controller.post_click(x + w // 2, y + h // 2).wait()
                     time.sleep(1.1)
                     continue
+                home_btn = _collect_ocr_boxes(context, img, "首\\s*页", [15, 112, 95, 58])
+                if home_btn:
+                    hx, hy, hw, hh, _ = home_btn[0]
+                    controller.post_click(hx + hw // 2, hy + hh // 2).wait()
+                    time.sleep(1.1)
+                    return
                 break
 
 except ImportError:  # pragma: no cover

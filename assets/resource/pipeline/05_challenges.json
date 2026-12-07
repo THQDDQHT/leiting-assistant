@@ -101,14 +101,16 @@
                 "pegasus",
                 "andromeda"
             ],
-            "target_slots_per_board": 9,
+            "target_slots_per_board": 12,
             "stages_per_board": 6,
             "use_max_trial": true,
             "max_trial_cost": 200,
-            "max_purchase_attempts": 16,
+            "max_purchase_attempts": 24,
             "max_battles_per_run": 36,
             "battle_timeout_seconds": 180,
-            "allow_40_diamond_revive": true
+            "allow_40_diamond_revive": true,
+            "max_paid_defeats_per_stage": 2,
+            "allow_free_retry_after_break": true
         },
         "next": [
             "Overlimit_Finish"
@@ -517,7 +519,7 @@
     },
     "VoidRift_OpenEntry": {
         "recognition": "OCR",
-        "expected": "虚空裂隙|虚空|裂隙",
+        "expected": "[虚虛]空裂隙|[虚虛]空|裂隙",
         "roi": [
             520,
             525,
@@ -561,7 +563,7 @@
         "action": "Custom",
         "custom_action": "LtVoidRiftDirectorAction",
         "custom_action_param": {
-            "max_battles_per_run": 1,
+            "max_battles_per_run": 6,
             "match_wait_seconds": 60,
             "battle_timeout_seconds": 240
         },

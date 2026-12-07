@@ -61,7 +61,7 @@
     },
     "Cruise_PageReady": {
         "recognition": "OCR",
-        "expected": "舰队跃迁|选择增益方程|本期巡航|巡航战力|方程重置|挑\\s*战",
+        "expected": "舰队跃迁|选择增益方程|本期巡航|巡航战力|方程重置|作战代理",
         "roi": [
             0,
             0,
@@ -82,12 +82,12 @@
         "action": "Custom",
         "custom_action": "LtCruiseDirectorAction",
         "custom_action_param": {
-            "max_nodes_per_run": 8,
+            "max_nodes_per_run": 15,
             "strategy": "priority",
             "build_preset": "hit_tank",
             "battle_timeout_seconds": 300,
             "poll_hz": 6.0,
-            "allow_40_diamond_revive": false,
+            "allow_40_diamond_revive": true,
             "allowed_revive_costs": [
                 20,
                 40

@@ -120,7 +120,22 @@ class RuntimeSession:
 
     def allows_spend(self, action_kind: str) -> bool:
         """Daily runs share one budget for the explicitly enabled game purchases."""
-        return not self.run_id.startswith("daily_stamina_") or action_kind in {"stamina", "treasure_wheel", "boss_sweep"}
+        if not self.run_id.startswith("daily_stamina_"):
+            return True
+        if action_kind in {
+            "stamina",
+            "treasure_wheel",
+            "boss_sweep",
+            "boss_single",
+            "overlimit_max",
+            "deep_space_cruise_revive",
+        }:
+            return True
+        if action_kind.startswith("overlimit_max_"):
+            return True
+        if action_kind.startswith("overlimit_") and action_kind.endswith("_revive"):
+            return True
+        return False
 
     def can_spend(self, amount: int) -> bool:
         if amount < 0:
@@ -139,7 +154,7 @@ class RuntimeSession:
         if amount < 0:
             raise ValueError(f"支出金额不能为负数: {amount}")
         if not self.allows_spend(action_kind):
-            raise RuntimeError(f"本轮钻石仅限购买体力、转盘与 BOSS 扫荡，已跳过 {action_kind}")
+            raise RuntimeError(f"本轮钻石仅限购买体力、转盘、BOSS 扫荡、超限模式与巡航复活，已跳过 {action_kind}")
         record = SpendRecord(
             timestamp=datetime.now().isoformat(timespec="seconds"),
             action_kind=action_kind,

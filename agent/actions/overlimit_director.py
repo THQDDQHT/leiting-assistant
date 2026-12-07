@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import difflib
 import json
 import logging
+import re
 import time
+import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Sequence
 
 from agent.actions.combat_pilot import PilotConfig, run_single_battle
@@ -28,6 +33,191 @@ OVERLIMIT_STATIONS: dict[str, tuple[str, str, tuple[int, int], list[int]]] = {
 
 BOARD_DISPLAY_NAMES = {k: v[0] for k, v in OVERLIMIT_STATIONS.items()}
 TIME_LOCK_KEYWORDS = ("开启时间", "未开启", "暂未开放", "尚未开启", "解锁时间")
+DEFAULT_BREAKER_PATH = Path(__file__).resolve().parents[2] / "runtime" / "overlimit_breaker.json"
+_SEASON_DATE_RE = re.compile(
+    r"(\d{1,2}\s*月\s*\d{1,2}\s*日)\s*[-—–~至]+\s*(\d{1,2}\s*月\s*\d{1,2}\s*日)"
+)
+
+
+def parse_overlimit_season_dates(texts: Sequence[str]) -> tuple[str, str, str]:
+    """解析超限总览页顶部的赛季范围（如『活动时间: 11月23日 - 12月08日』）。"""
+    merged = unicodedata.normalize("NFKC", "".join(t.strip() for t in texts if t))
+    m = _SEASON_DATE_RE.search(merged)
+    if not m:
+        return "", "", ""
+    start_d = re.sub(r"\s+", "", m.group(1))
+    end_d = re.sub(r"\s+", "", m.group(2))
+    return f"{start_d}-{end_d}", start_d, end_d
+
+
+class OverlimitBreakerLedger:
+    """按赛季持久化记录每个星座小关的满配连败次数，达到阈值后熔断转为仅 0 钻免费试打。"""
+
+    def __init__(self, path: Path | None = None, *, max_paid_defeats: int = 2):
+        self.path = Path(path) if path is not None else DEFAULT_BREAKER_PATH
+        self.max_paid_defeats = max(1, int(max_paid_defeats))
+        self.data: dict[str, Any] = {
+            "season_id": "",
+            "start_date": "",
+            "end_date": "",
+            "updated_at": "",
+            "board_max_slots": {},
+            "stages": {},
+        }
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            loaded = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                self.data.update(loaded)
+                if not isinstance(self.data.get("stages"), dict):
+                    self.data["stages"] = {}
+                if not isinstance(self.data.get("board_max_slots"), dict):
+                    self.data["board_max_slots"] = {}
+        except Exception as exc:
+            logger.warning("读取超限止损账本失败，将重新初始化 (%s): %s", self.path, exc)
+
+    def save(self) -> None:
+        self.data["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps(self.data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def sync_season(
+        self,
+        season_info: tuple[str, str, str],
+        board_slots: dict[str, int] | None = None,
+    ) -> bool:
+        """检测是否跨入新一期超限（起止日期双变，或多站点进度同时归零回退），新赛季自动清空熔断记录。"""
+        season_id, start_d, end_d = season_info
+        old_start = str(self.data.get("start_date") or "")
+        old_end = str(self.data.get("end_date") or "")
+        reset = False
+
+        if start_d and end_d and old_start and old_end:
+            # 仅当起止日期双双变化时判定为真换期，避免单字 OCR 抖动误清账本
+            if start_d != old_start and end_d != old_end:
+                reset = True
+        elif board_slots and self.data.get("board_max_slots"):
+            prev_max = self.data["board_max_slots"]
+            dropped_boards = sum(
+                1
+                for b, cur in board_slots.items()
+                if isinstance(prev_max.get(b), int) and prev_max[b] - cur >= 3
+            )
+            if dropped_boards >= 2:
+                reset = True
+
+        if reset:
+            logger.info(
+                "检测到新一期超限赛季 (%s -> %s)，自动重置上期止损熔断记录",
+                self.data.get("season_id") or "unknown",
+                season_id or "progress_reset",
+            )
+            self.data["stages"] = {}
+            self.data["board_max_slots"] = {}
+            self.data["season_id"] = season_id
+            self.data["start_date"] = start_d
+            self.data["end_date"] = end_d
+        else:
+            if season_id and not self.data.get("season_id"):
+                self.data["season_id"] = season_id
+                self.data["start_date"] = start_d
+                self.data["end_date"] = end_d
+
+        if board_slots:
+            bmax = self.data.setdefault("board_max_slots", {})
+            for b, cur in board_slots.items():
+                bmax[b] = max(int(bmax.get(b, 0)), int(cur))
+
+        self.save()
+        return reset
+
+    def _resolve_entry_key(self, board: str, stage_key: str) -> str:
+        norm = re.sub(r"\s+", "", stage_key or "")
+        exact = f"{board}:{norm}"
+        stages: dict[str, Any] = self.data.setdefault("stages", {})
+        if exact in stages or len(norm) < 3:
+            return exact
+        prefix = f"{board}:"
+        best_key = exact
+        best_ratio = 0.0
+        for k in stages:
+            if not k.startswith(prefix):
+                continue
+            cand = k[len(prefix) :]
+            if len(cand) < 3:
+                continue
+            ratio = difflib.SequenceMatcher(None, norm, cand).ratio()
+            if ratio >= 0.75 and ratio > best_ratio:
+                best_ratio = ratio
+                best_key = k
+        return best_key
+
+    def get_stage(self, board: str, stage_key: str) -> dict[str, Any] | None:
+        if not stage_key:
+            return None
+        key = self._resolve_entry_key(board, stage_key)
+        return self.data.get("stages", {}).get(key)
+
+    def is_broken(self, board: str, stage_key: str) -> bool:
+        rec = self.get_stage(board, stage_key)
+        if not rec or rec.get("cleared"):
+            return False
+        return int(rec.get("paid_defeats", 0)) >= self.max_paid_defeats
+
+    def already_free_tried_today(self, board: str, stage_key: str, today: str) -> bool:
+        rec = self.get_stage(board, stage_key)
+        if not rec:
+            return False
+        return str(rec.get("last_free_try_date") or "") == today
+
+    def broken_stage_count(self) -> int:
+        return sum(
+            1
+            for rec in self.data.get("stages", {}).values()
+            if not rec.get("cleared") and int(rec.get("paid_defeats", 0)) >= self.max_paid_defeats
+        )
+
+    def record_battle(
+        self,
+        board: str,
+        stage_key: str,
+        *,
+        cleared: bool,
+        full_paid_attempt: bool,
+        free_breaker_attempt: bool,
+        today: str,
+    ) -> dict[str, Any]:
+        norm = re.sub(r"\s+", "", stage_key or "unknown")
+        key = self._resolve_entry_key(board, norm)
+        stages = self.data.setdefault("stages", {})
+        rec = stages.get(key) or {
+            "board": board,
+            "stage_key": norm,
+            "paid_defeats": 0,
+            "circuit_broken": False,
+            "cleared": False,
+            "last_try_date": "",
+            "last_free_try_date": "",
+        }
+        rec["last_try_date"] = today
+        if cleared:
+            rec["cleared"] = True
+            rec["circuit_broken"] = False
+        elif full_paid_attempt:
+            rec["paid_defeats"] = int(rec.get("paid_defeats", 0)) + 1
+            rec["circuit_broken"] = rec["paid_defeats"] >= self.max_paid_defeats
+        elif free_breaker_attempt:
+            rec["last_free_try_date"] = today
+        stages[key] = rec
+        self.save()
+        return rec
 
 
 def is_stage_time_locked(texts: Sequence[str]) -> bool:
@@ -113,19 +303,26 @@ try:
             boards: Sequence[str] = param.get(
                 "boards", ["draco", "cygnus", "pegasus", "andromeda"]
             )
-            target_slots = int(param.get("target_slots_per_board", 9))
+            target_slots = int(param.get("target_slots_per_board", 12))
             stages_per_board = int(param.get("stages_per_board", 6))
             use_max_trial = bool(param.get("use_max_trial", True))
             max_trial_cost = int(param.get("max_trial_cost", 200))
-            max_purchase_attempts = int(param.get("max_purchase_attempts", 16))
+            max_purchase_attempts = int(param.get("max_purchase_attempts", 24))
             max_battles_per_run = int(param.get("max_battles_per_run", 36))
-            allow_40_revive = bool(param.get("allow_40_diamond_revive", False))
+            allow_40_revive = bool(param.get("allow_40_diamond_revive", True))
             battle_timeout_s = float(param.get("battle_timeout_seconds", 180.0))
+            max_paid_defeats_per_stage = int(param.get("max_paid_defeats_per_stage", 2))
+            allow_free_retry_after_break = bool(param.get("allow_free_retry_after_break", True))
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            breaker = OverlimitBreakerLedger(max_paid_defeats=max_paid_defeats_per_stage)
+            season_synced = False
 
             controller = context.tasker.controller
             purchases_used = 0
             battles_done = 0
             wins_total = 0
+            free_breaker_tries = 0
+            skipped_breaker_stages = 0
             had_time_lock = False
             failed_boards: list[str] = []
             station_summaries: list[str] = []
@@ -145,7 +342,22 @@ try:
                     SESSION.add_note(f"超限-{display_name}：未能回到超限四站总览，已跳过")
                     break
 
+                if not season_synced:
+                    controller.post_screencap().wait()
+                    hub_img = controller.cached_image
+                    hdr_texts, _ = ocr_region_texts(context, hub_img, [100, 170, 520, 130])
+                    season_info = parse_overlimit_season_dates(hdr_texts)
+                    hub_slots_snapshot: dict[str, int] = {}
+                    for b_key, b_meta in OVERLIMIT_STATIONS.items():
+                        b_txts, _ = ocr_region_texts(context, hub_img, b_meta[3])
+                        b_frac = parse_progress_fraction(" ".join(b_txts), max_total=stages_per_board * 2)
+                        if b_frac is not None:
+                            hub_slots_snapshot[b_key] = b_frac.current
+                    breaker.sync_season(season_info, hub_slots_snapshot)
+                    season_synced = True
+
                 current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                breaker.sync_season(("", "", ""), {board: current_slots})
                 plan = plan_station_runs(
                     board=board,
                     current_slots=current_slots,
@@ -167,14 +379,13 @@ try:
                     station_summaries.append(f"{display_name}:{current_slots}/{stages_per_board * 2}(已达标)")
                     continue
 
-                # 进入该空间站（阶段 1：优先打当前已开放的免费「普通挑战」）
-                if not self._enter_station(context, controller, ocr_pattern, fallback_xy):
-                    failed_boards.append(display_name)
-                    continue
-
                 normal_wins = 0
                 normal_locked = False
                 if plan.normal_needed > 0:
+                    # 阶段 1：优先打当前已开放的免费「普通挑战」
+                    if not self._enter_station(context, controller, ocr_pattern, fallback_xy):
+                        failed_boards.append(display_name)
+                        continue
                     normal_wins, b_cnt, normal_locked = self._run_station_normal_phase(
                         context,
                         controller,
@@ -191,15 +402,16 @@ try:
                     had_time_lock = had_time_lock or normal_locked
                     if any(record.status == "pending" for record in SESSION.spend_records):
                         return False
-
-                # 返回总览核对真实「完成挑战: X/12」，绝不盲花 200 钻
-                self._exit_station_to_hub(context, controller)
-                current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                    # 返回总览核对真实「完成挑战: X/12」，绝不盲花 200 钻
+                    self._exit_station_to_hub(context, controller)
+                    current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
 
                 # 阶段 2：若仍未达到目标槽位，进入打当前已开放的「超限挑战」
                 overlimit_wins = 0
                 ol_locked = False
                 stopped_reason = ""
+                b_free_tries = 0
+                b_skipped_broken = 0
                 if current_slots < target_slots and battles_done < max_battles_per_run:
                     need_overlimit = target_slots - current_slots
                     if self._enter_station(context, controller, ocr_pattern, fallback_xy):
@@ -216,7 +428,14 @@ try:
                             remaining_purchase_budget=max(0, max_purchase_attempts - purchases_used),
                             battle_timeout_s=battle_timeout_s,
                             allow_40_revive=allow_40_revive,
+                            breaker=breaker,
+                            allow_free_retry_after_break=allow_free_retry_after_break,
+                            today_str=today_str,
                         )
+                        b_free_tries = getattr(self, "_last_free_breaker_tries", 0)
+                        b_skipped_broken = getattr(self, "_last_skipped_broken", 0)
+                        free_breaker_tries += b_free_tries
+                        skipped_breaker_stages += b_skipped_broken
                         battles_done += b_cnt
                         wins_total += overlimit_wins
                         purchases_used += p_used
@@ -227,12 +446,18 @@ try:
                         current_slots = self._read_hub_progress(
                             context, controller, progress_roi, stages_per_board * 2
                         )
+                        breaker.sync_season(("", "", ""), {board: current_slots})
                         if stopped_reason:
                             SESSION.add_note(f"超限-{display_name}：{stopped_reason}")
 
                 if current_slots < target_slots and not (normal_locked or ol_locked) and stopped_reason:
                     failed_boards.append(display_name)
-                tag = "(已清当前开放关)" if (current_slots < target_slots and (normal_locked or ol_locked) and not stopped_reason) else ""
+                if current_slots < target_slots and (normal_locked or ol_locked) and not stopped_reason:
+                    tag = "(已清当前开放关)"
+                elif current_slots < target_slots and (b_free_tries > 0 or b_skipped_broken > 0) and not stopped_reason:
+                    tag = "(余关止损0钻)"
+                else:
+                    tag = ""
                 station_summaries.append(
                     f"{display_name}:{current_slots}/{stages_per_board * 2}(普通+{normal_wins},超限+{overlimit_wins}){tag}"
                 )
@@ -250,6 +475,8 @@ try:
                 status = "skipped"
                 if had_time_lock:
                     summary_msg = f"当前已开放关卡均已通关（其余关卡未到开启时间）｜{summary_msg}"
+                elif skipped_breaker_stages > 0:
+                    summary_msg = f"未通关关卡均已触发本期止损熔断且今日已免费试打｜{summary_msg}"
             else:
                 status = "completed"
 
@@ -259,6 +486,8 @@ try:
                     "参战场次": battles_done,
                     "胜利场次": wins_total,
                     "MAX试用次数": purchases_used,
+                    "止损0钻试打场次": free_breaker_tries,
+                    "本期已熔断关卡数": breaker.broken_stage_count(),
                 },
                 status=status,
                 message=summary_msg,
@@ -339,18 +568,29 @@ try:
             ocr_pattern: str,
             fallback_xy: tuple[int, int],
         ) -> bool:
-            controller.post_screencap().wait()
-            hits = _collect_ocr_boxes(context, controller.cached_image, ocr_pattern, [20, 260, 680, 860])
-            if hits:
-                x, y, w, h, _ = hits[0]
-                controller.post_click(x + w // 2, y + h // 2).wait()
-            else:
-                controller.post_click(fallback_xy[0], fallback_xy[1]).wait()
-            time.sleep(1.4)
-            # 确认进入了关卡详情页（底部出现「普通挑战」或「超限挑战」）
-            controller.post_screencap().wait()
-            btns = _collect_ocr_boxes(context, controller.cached_image, "普通挑战|超限挑战", [140, 1135, 440, 105])
-            return bool(btns)
+            for attempt in range(2):
+                if stop_requested():
+                    return False
+                controller.post_screencap().wait()
+                img = controller.cached_image
+                if _collect_ocr_boxes(context, img, "普通挑战|超限挑战", [140, 1135, 440, 105]):
+                    return True
+                hits = _collect_ocr_boxes(context, img, ocr_pattern, [20, 260, 680, 860])
+                if hits:
+                    x, y, w, h, _ = hits[0]
+                    controller.post_click(x + w // 2, y + h // 2).wait()
+                else:
+                    controller.post_click(fallback_xy[0], fallback_xy[1]).wait()
+                for _ in range(4):
+                    time.sleep(0.75)
+                    controller.post_screencap().wait()
+                    btns = _collect_ocr_boxes(
+                        context, controller.cached_image, "普通挑战|超限挑战", [140, 1135, 440, 105]
+                    )
+                    if btns:
+                        return True
+                logger.info("超限进入空间站 (%s) 第 %d 次点击未见详情页按钮，准备重试", ocr_pattern, attempt + 1)
+            return False
 
         @classmethod
         def _exit_station_to_hub(cls, context: Any, controller: Any) -> None:
@@ -383,6 +623,16 @@ try:
                 controller.post_click(630, 1225).wait()
                 time.sleep(1.0)
 
+        @staticmethod
+        def _read_stage_header(context: Any, img: Any) -> tuple[str, bool, bool]:
+            """读取关卡详情页左上角标题栏（如『银河残响 普通通关』），返回 (关卡名key, 普通已通关, 超限已通关)。"""
+            texts, _ = ocr_region_texts(context, img, [75, 200, 270, 65])
+            raw = "".join(t.strip() for t in texts if t)
+            overlimit_cleared = "超限通关" in raw
+            normal_cleared = ("普通通关" in raw) or overlimit_cleared
+            stage_key = re.sub(r"(超限通关|普通通关|未通关|[-—:：·\s]+)", "", raw)
+            return stage_key, normal_cleared, overlimit_cleared
+
         def _run_station_normal_phase(
             self,
             context: Any,
@@ -399,17 +649,33 @@ try:
             wins = 0
             battles = 0
             hit_time_lock = False
+            visited_stages: set[str] = set()
             for stage_idx in range(stages_per_board):
                 if stop_requested():
                     break
                 if wins >= needed or battles >= remaining_battle_budget:
                     break
-                if stage_idx > 0:
-                    controller.post_click(685, 560).wait()
-                    time.sleep(0.9)
 
                 controller.post_screencap().wait()
                 img = controller.cached_image
+                stage_key, normal_cleared, _ = self._read_stage_header(context, img)
+
+                if stage_idx > 0 and (len(stage_key) < 2 or stage_key in visited_stages):
+                    controller.post_click(685, 560).wait()
+                    time.sleep(0.9)
+                    controller.post_screencap().wait()
+                    img = controller.cached_image
+                    stage_key, normal_cleared, _ = self._read_stage_header(context, img)
+                    if len(stage_key) >= 2 and stage_key in visited_stages:
+                        logger.info(
+                            "超限站点 %s 普通阶段已达最右关卡 (%s)，结束遍历",
+                            display_name,
+                            stage_key,
+                        )
+                        break
+
+                if len(stage_key) >= 2:
+                    visited_stages.add(stage_key)
 
                 # 优先检查是否未到日期开启时间（如「开启时间：11月29日」），覆盖中下部至按钮区
                 stage_info_texts, _ = ocr_region_texts(context, img, [30, 480, 660, 760])
@@ -417,6 +683,9 @@ try:
                     logger.info("超限站点 %s 第 %d 关未到开启时间，结束普通阶段遍历", display_name, stage_idx + 1)
                     hit_time_lock = True
                     break
+
+                if normal_cleared:
+                    continue
 
                 normal_roi = [155, 1145, 205, 85]
                 left_card_texts, _ = ocr_region_texts(context, img, [25, 840, 330, 290])
@@ -431,6 +700,9 @@ try:
                 # 若弹出二次确认框则点「挑战/确定」
                 self._click_optional_start_confirm(context, controller)
 
+                effective_norm_revive = bool(
+                    allow_40_revive and SESSION.allows_spend(f"overlimit_normal_{board}_revive")
+                )
                 outcome = run_single_battle(
                     context,
                     controller=controller,
@@ -439,7 +711,7 @@ try:
                     wait_combat_start_seconds=16.0,
                     poll_hz=5.0,
                     cfg=PilotConfig(),
-                    allow_40_revive=allow_40_revive,
+                    allow_40_revive=effective_norm_revive,
                 )
                 if outcome.result == "awaiting_confirmation":
                     break
@@ -469,30 +741,55 @@ try:
             remaining_purchase_budget: int,
             battle_timeout_s: float,
             allow_40_revive: bool,
+            breaker: OverlimitBreakerLedger | None = None,
+            allow_free_retry_after_break: bool = True,
+            today_str: str = "",
         ) -> tuple[int, int, int, bool, str]:
             wins = 0
             battles = 0
             purchases = 0
             hit_time_lock = False
             stopped_reason = ""
+            visited_stages: set[str] = set()
+            self._last_free_breaker_tries = 0
+            self._last_skipped_broken = 0
+            active_today = today_str or datetime.now().strftime("%Y-%m-%d")
 
             for stage_idx in range(stages_per_board):
                 if stop_requested():
                     break
                 if wins >= needed or battles >= remaining_battle_budget:
                     break
-                if stage_idx > 0:
-                    controller.post_click(685, 560).wait()
-                    time.sleep(0.9)
 
                 controller.post_screencap().wait()
                 img = controller.cached_image
+                stage_key, _, overlimit_cleared = self._read_stage_header(context, img)
+
+                if stage_idx > 0 and (len(stage_key) < 2 or stage_key in visited_stages):
+                    controller.post_click(685, 560).wait()
+                    time.sleep(0.9)
+                    controller.post_screencap().wait()
+                    img = controller.cached_image
+                    stage_key, _, overlimit_cleared = self._read_stage_header(context, img)
+                    if len(stage_key) >= 2 and stage_key in visited_stages:
+                        logger.info(
+                            "超限站点 %s 超限阶段已达最右关卡 (%s)，结束遍历",
+                            display_name,
+                            stage_key,
+                        )
+                        break
+
+                if len(stage_key) >= 2:
+                    visited_stages.add(stage_key)
 
                 stage_info_texts, _ = ocr_region_texts(context, img, [30, 480, 660, 760])
                 if is_stage_time_locked(stage_info_texts):
                     logger.info("超限站点 %s 第 %d 关未到开启时间，结束超限阶段遍历", display_name, stage_idx + 1)
                     hit_time_lock = True
                     break
+
+                if overlimit_cleared:
+                    continue
 
                 right_card_texts, _ = ocr_region_texts(context, img, [365, 840, 330, 290])
                 right_merged = "".join(right_card_texts)
@@ -503,26 +800,65 @@ try:
                 if not is_orange_button_active_bgr(img, ol_roi):
                     continue
 
-                # 点击「超限挑战」打开弹窗（F5_overlimit_max_popup_720x1280.png）
-                controller.post_click(465, 1190).wait()
-                time.sleep(1.3)
+                effective_stage_id = stage_key if len(stage_key) >= 2 else f"slot_{stage_idx + 1}"
+                stage_broken = bool(breaker and breaker.is_broken(board, effective_stage_id))
+                if stage_broken and (
+                    not allow_free_retry_after_break
+                    or (breaker and breaker.already_free_tried_today(board, effective_stage_id, active_today))
+                ):
+                    self._last_skipped_broken += 1
+                    logger.info(
+                        "超限站点 %s 关卡 [%s] 本期已触发止损熔断且今日已免费试打，跳过",
+                        display_name,
+                        effective_stage_id,
+                    )
+                    continue
+
+                # 点击「超限挑战」打开弹窗（确认弹窗标题「超限挑战」确实展开后再核价，防止切关动画吞点击导致 0.000 置信度早退）
+                popup_opened = False
+                for open_try in range(2):
+                    controller.post_click(465, 1190).wait()
+                    for _ in range(4):
+                        time.sleep(0.6)
+                        controller.post_screencap().wait()
+                        hdr_txts, _ = ocr_region_texts(context, controller.cached_image, [180, 360, 360, 95])
+                        if "超限挑战" in "".join(hdr_txts):
+                            popup_opened = True
+                            break
+                    if popup_opened:
+                        break
+                    logger.info("超限站点 %s 第 %d 关第 %d 次点击未展开弹窗，重试点击", display_name, stage_idx + 1, open_try + 1)
+                if not popup_opened:
+                    logger.warning("超限站点 %s 第 %d 关未能打开超限挑战弹窗，继续检查下一关", display_name, stage_idx + 1)
+                    continue
+
+                if len(stage_key) < 2:
+                    retry_key, _, _ = self._read_stage_header(context, controller.cached_image)
+                    if len(retry_key) >= 2:
+                        stage_key = retry_key
+                        effective_stage_id = stage_key
+                        visited_stages.add(stage_key)
+                        stage_broken = bool(breaker and breaker.is_broken(board, effective_stage_id))
 
                 effective_use_max = bool(
-                    use_max_trial
+                    not stage_broken
+                    and use_max_trial
                     and SESSION.allows_spend(f"overlimit_max_{board}")
                     and SESSION.config.diamond_budget >= max_trial_cost
                 )
-                effective_40_revive = bool(
-                    allow_40_revive and SESSION.allows_spend(f"overlimit_free_{board}_revive")
-                )
+                already_unlocked = False
+                used_max_gear = False
 
                 if effective_use_max:
-                    # 若本关此前已购买/启用 MAX 试用，直接点「挑战」开战，绝不重复扣 200 钻
+                    # 若本关此前已购买/启用 MAX 试用（或底部已无 200 钻购买价），直接点「挑战」开战，绝不重复扣 200 钻
                     controller.post_screencap().wait()
                     trial_bar, _ = ocr_region_texts(context, controller.cached_image, [30, 890, 660, 115])
+                    price_txts, _ = ocr_region_texts(context, controller.cached_image, [485, 905, 195, 90])
+                    trial_merged = "".join(trial_bar).replace(" ", "")
+                    price_merged = "".join(price_txts).replace(" ", "")
                     already_unlocked = any(
-                        k in "".join(trial_bar) for k in ("已激活", "已购买", "已试用", "试用中", "已启用")
-                    )
+                        k in trial_merged for k in ("已激活", "已购买", "已试用", "试用中", "已启用", "取消试用")
+                    ) or (str(max_trial_cost) not in price_merged and "试用" in trial_merged)
                     if not already_unlocked:
                         if purchases >= remaining_purchase_budget:
                             controller.post_click(654, 412).wait()
@@ -544,9 +880,11 @@ try:
                         if not ok:
                             controller.post_click(654, 412).wait()
                             time.sleep(0.7)
-                            stopped_reason = f"MAX 护栏未通过，不降级强打：{reason}"
-                            break
+                            stopped_reason = f"第 {stage_idx + 1} 关 MAX 护栏未通过：{reason}"
+                            logger.warning("超限站点 %s %s，跳过本关继续后续关卡", display_name, stopped_reason)
+                            continue
                         purchases += 1
+                    used_max_gear = True
 
                     # 买完（或已拥有）MAX 试用后，若仍停在「超限挑战」弹窗，必须点击中间黄色「挑战」(360, 800) 开战！
                     controller.post_screencap().wait()
@@ -557,7 +895,7 @@ try:
                         time.sleep(1.5)
                     self._click_optional_start_confirm(context, controller)
                 else:
-                    # 不花钻：优先 OCR 点弹窗中间免费「挑战」按钮（兜底 (359, 796)）
+                    # 止损熔断态或不花钻模式：绝不买 200 钻 MAX，直接点弹窗中间「挑战」（若此前已激活 MAX 则自动 0 钻沿用）
                     controller.post_screencap().wait()
                     ch_hits = _collect_ocr_boxes(context, controller.cached_image, "^挑\\s*战$", [210, 740, 300, 120])
                     if ch_hits:
@@ -568,11 +906,34 @@ try:
                     time.sleep(1.5)
                     self._click_optional_start_confirm(context, controller)
 
-                logger.info("超限站点 %s 第 %d 关准备启动自动战斗", display_name, stage_idx + 1)
+                # 未熔断关卡：VIP 免费复活 + 单局最多两次付费复活（20/40 钻）；已熔断关卡：严格 0 钻仅用 VIP 免费复活试打
+                revive_mode_prefix = (
+                    f"overlimit_max_{board}"
+                    if (effective_use_max and not stage_broken)
+                    else f"overlimit_free_{board}"
+                )
+                effective_40_revive = bool(
+                    not stage_broken
+                    and allow_40_revive
+                    and SESSION.allows_spend(f"{revive_mode_prefix}_revive")
+                )
+                if stage_broken:
+                    self._last_free_breaker_tries += 1
+                    SESSION.add_note(
+                        f"超限-{display_name}[{effective_stage_id}] 已熔断止损：执行今日 0 钻免费复活试打"
+                    )
+
+                logger.info(
+                    "超限站点 %s 关卡 [%s] 准备启动自动战斗 (broken=%s, paid_revive=%s)",
+                    display_name,
+                    effective_stage_id,
+                    stage_broken,
+                    effective_40_revive,
+                )
                 outcome = run_single_battle(
                     context,
                     controller=controller,
-                    mode=f"overlimit_max_{board}" if effective_use_max else f"overlimit_free_{board}",
+                    mode=revive_mode_prefix,
                     battle_timeout_seconds=battle_timeout_s,
                     wait_combat_start_seconds=18.0,
                     poll_hz=5.0,
@@ -585,8 +946,29 @@ try:
                 if outcome.started:
                     self._wait_return_to_station_detail(context, controller)
                     battles += 1
-                    if outcome.result != "defeat":
+                    cleared_now = outcome.result != "defeat"
+                    if cleared_now:
                         wins += 1
+                    if breaker is not None:
+                        rec = breaker.record_battle(
+                            board,
+                            effective_stage_id,
+                            cleared=cleared_now,
+                            full_paid_attempt=bool(not stage_broken and used_max_gear and effective_40_revive),
+                            free_breaker_attempt=stage_broken,
+                            today=active_today,
+                        )
+                        if not cleared_now and not stage_broken and used_max_gear and effective_40_revive:
+                            cnt = int(rec.get("paid_defeats", 0))
+                            if rec.get("circuit_broken"):
+                                SESSION.add_note(
+                                    f"超限-{display_name}[{effective_stage_id}] 满配连败 {cnt}/{breaker.max_paid_defeats} 次，"
+                                    "已触发本期止损熔断（后续仅 0 钻免费复活尝试）"
+                                )
+                            else:
+                                SESSION.add_note(
+                                    f"超限-{display_name}[{effective_stage_id}] 满配战败 ({cnt}/{breaker.max_paid_defeats})"
+                                )
                 else:
                     # 关闭可能仍打开的超限弹窗
                     controller.post_click(654, 412).wait()

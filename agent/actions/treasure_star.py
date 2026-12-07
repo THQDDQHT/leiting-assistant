@@ -81,11 +81,29 @@ try:
                     return False
                 time.sleep(.55)
                 controller.post_screencap().wait()
-                receipt = _collect_ocr_boxes(context, controller.cached_image,
-                                             "恭喜获得|获得奖励|CONGRATULATIONS", [75, 180, 570, 400])
+                img = controller.cached_image
+                receipt = _collect_ocr_boxes(
+                    context, img, "恭喜获得|获得奖励|CONGRATULATIONS", [75, 180, 570, 400]
+                )
                 if receipt:
                     SESSION.update_task_evidence("daily_treasure_hunt", metrics={kind: "已核验领取"})
                     return True
+                chest_tap = context.run_recognition("Popup_TreasureChestTap", img)
+                if chest_tap and getattr(chest_tap, "hit", False) and getattr(chest_tap, "box", None):
+                    cx, cy, cw, ch = chest_tap.box
+                    controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                    continue
+                still_ad = context.run_recognition("Treasure_ClaimFreeAdBox", img)
+                if not (still_ad and getattr(still_ad, "hit", False)):
+                    # VIP「免费加速」点击后直接扣减冷却倒计时，若两档均进入冷却倒计时则属正常加速完成，并非异常漏领
+                    cooldowns = 0
+                    for roi in ([12, 1015, 342, 86], [367, 1015, 342, 86]):
+                        words, _ = ocr_region_texts(context, img, roi)
+                        if re.search(r"距离下次免费.*\d+[:：]\d{2}[:：]\d{2}", "".join(words).replace(" ", "")):
+                            cooldowns += 1
+                    if cooldowns >= 1:
+                        SESSION.update_task_evidence("daily_treasure_hunt", metrics={kind: "已免费加速（冷却中）"})
+                        return True
             SESSION.update_task_evidence("daily_treasure_hunt", status="incomplete", metrics={kind: "点击后待核实"})
             return True
 

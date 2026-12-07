@@ -57,12 +57,12 @@
     },
     "Router_ClickHomeButton": {
         "recognition": "OCR",
-        "expected": "^首页$",
+        "expected": "首\\s*页",
         "roi": [
-            0,
-            70,
-            120,
-            110
+            15,
+            112,
+            95,
+            58
         ],
         "action": "Click",
         "post_delay": 900,
@@ -71,7 +71,7 @@
     },
     "Router_ClickBackButton": {
         "recognition": "OCR",
-        "expected": "^返回$",
+        "expected": "返\\s*回",
         "roi": [
             540,
             1170,

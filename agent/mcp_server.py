@@ -70,7 +70,9 @@ DIAMOND_RISK_KEYWORDS = ("钻石", "充值", "购买", "消费", "花费", "立�
 MCP_PURCHASES = {
     "stamina": ((50, 100, 150, 200), ("体力购买",), [180, 270, 360, 90], [90, 735, 230, 85], (203, 776)),
     "overlimit_max": ((200,), ("超限挑战", "试用"), [30, 380, 660, 620], [500, 915, 175, 75], (585, 952)),
+    "boss_single": ((50, 100), ("是否消耗", "钻石", "扫荡"), [45, 450, 630, 215], [45, 480, 630, 175], (503, 736)),
 }
+SAFE_CANCEL_TEXT_RE = re.compile(r"^(?:取\s*消|关\s*闭|放\s*弃|稍\s*后\s*参\s*与|认\s*输\s*了)$")
 
 
 def check_atomic_diamond_guard(
@@ -547,6 +549,15 @@ class LeitingMcpRuntime:
                     safe_hits = self._observer.recognize(frame, roi=roi, expected=pattern)
                     if safe_hits and safe_hits[0]["text"].replace(" ", "") == "挑战" and 740 <= safe_hits[0]["center"][1] <= 845:
                         ok = True
+            if not ok and not allow_diamond_spend and pattern is not None:
+                # 任何付费/扣钻弹窗上，始终允许 AI 点击纯「取消 / 关闭 / 放弃 / 稍后参与 / 认输了」安全退出弹窗
+                cancel_hits = self._observer.recognize(frame, roi=roi, expected=pattern)
+                if cancel_hits:
+                    cand_txt = cancel_hits[0]["text"].strip()
+                    if SAFE_CANCEL_TEXT_RE.fullmatch(cand_txt) and not re.search(
+                        r"\d|钻石|购买|花费|消费|支付|元", cand_txt
+                    ):
+                        ok = True
             if not ok:
                 result = {"ok": False, "blocked": True, "reason": reason}
             elif expect_text and not any(re.search(expect_text, text) for text in texts):
@@ -599,8 +610,14 @@ class LeitingMcpRuntime:
             expect_text=expect_text, return_screen=return_screen,
         )
 
-    def dismiss_popups(self, *, max_clicks: int = 4) -> dict[str, Any]:
-        """受防误扣钻护栏保护，自动清理「我知道了 / 稍后参与 / 恭喜获得 / 继续战斗」等常见弹窗。"""
+    def dismiss_popups(
+        self,
+        *,
+        max_clicks: int = 4,
+        cancel_paid_prompts: bool = False,
+        return_screen: bool = False,
+    ) -> dict[str, Any]:
+        """受防误扣钻护栏保护，自动清理「我知道了 / 稍后参与 / 恭喜获得 / 继续战斗」等常见弹窗；可选取消意外付费弹窗。"""
         clicked: list[dict[str, Any]] = []
         stopped_by_guard = False
         guard_reason = ""
@@ -610,11 +627,29 @@ class LeitingMcpRuntime:
             r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$",
         )
         with self._idle_input():
+            before_frame = self._observer.capture() if return_screen else None
+            before_items = self._observer.recognize(before_frame) if (return_screen and before_frame is not None) else []
             for _ in range(max(1, min(10, int(max_clicks)))):
                 items = self._run_ocr_boxes()
                 texts = [it["text"] for it in items]
                 ok, reason = check_atomic_diamond_guard(texts, allow_diamond_spend=False)
                 if not ok:
+                    if cancel_paid_prompts:
+                        cancel_it = next(
+                            (
+                                it
+                                for it in items
+                                if SAFE_CANCEL_TEXT_RE.fullmatch(it["text"].strip())
+                                and not re.search(r"\d|钻石|购买|花费|消费|支付|元", it["text"])
+                            ),
+                            None,
+                        )
+                        if cancel_it is not None:
+                            cx, cy = cancel_it["center"]
+                            self._controller.post_click(cx, cy).wait()
+                            clicked.append({"text": cancel_it["text"], "pos": [cx, cy], "cancelled_paid": True})
+                            time.sleep(0.75)
+                            continue
                     stopped_by_guard = True
                     guard_reason = reason
                     break
@@ -654,13 +689,16 @@ class LeitingMcpRuntime:
                     continue
                 break
 
-        return {
-            "ok": True,
-            "clicks": len(clicked),
-            "clicked": clicked,
-            "stopped_by_guard": stopped_by_guard,
-            "reason": guard_reason,
-        }
+            res = {
+                "ok": True,
+                "clicks": len(clicked),
+                "clicked": clicked,
+                "stopped_by_guard": stopped_by_guard,
+                "reason": guard_reason,
+            }
+            if not return_screen or before_frame is None:
+                return res
+            return self._with_action_screen(res, before_frame, before_items, True)
 
     def ensure_home(self) -> dict[str, Any]:
         with self._idle_input():
@@ -1070,12 +1108,30 @@ class LeitingMcpRuntime:
 
         threading.Thread(target=_bg, name="mcp-yolo-prewarm", daemon=True).start()
 
+    @staticmethod
+    def _is_pvp_combat_hud(items: list[dict[str, Any]]) -> bool:
+        if not items:
+            return False
+        merged = "".join(it["text"] for it in items).replace(" ", "")
+        if any(
+            k in merged
+            for k in (
+                "自由匹配", "战神之力", "锁定战力", "本期最高", "首页", "闯关模式",
+                "复活机会", "免费复活", "认输了", "已被击毁", "本次得分", "战斗结算",
+                "竞赛结果", "作恶成功", "选择复仇方程", "给对手使坏", "剩余可选次数",
+                "匹配中", "SEARCHING",
+            )
+        ):
+            return False
+        top_merged = "".join(it["text"] for it in items if it["box"][1] < 145).replace(" ", "")
+        return bool(re.search(r"VS|PVP|Lv[0-9O]|LV\.?[0-9]", top_merged))
+
     @classmethod
     def _in_combat_hud(cls, bgr: Any, items: list[dict[str, Any]]) -> bool:
         if any(re.search(r"复活机会|本次得分|战斗结算", item["text"]) for item in items):
             return False
         score = any(item["box"][1] < 65 and "得分" in item["text"] and item["score"] >= .7 for item in items)
-        return cls._hp_metrics(bgr)[0] or (score and battle_badge_visible_bgr(bgr))
+        return cls._hp_metrics(bgr)[0] or (score and battle_badge_visible_bgr(bgr)) or cls._is_pvp_combat_hud(items)
 
     @staticmethod
     def _hp_metrics(bgr: Any) -> tuple[bool, float, bool]:
@@ -1150,6 +1206,13 @@ class LeitingMcpRuntime:
                 tuple(item["text"] for item in price),
                 min(*keyword_scores, min((item["score"] for item in price), default=0)),
             ))
+        before_diamonds = None
+        if kind == "boss_single":
+            top_items = self._observer.recognize(frame, roi=[400, 5, 165, 60])
+            d_nums = extract_integers(" ".join(it["text"] for it in top_items))
+            before_diamonds = max(d_nums) if d_nums else None
+            if before_diamonds is None or before_diamonds < expected_price:
+                return {"ok": False, "reason": "未确认当前顶部钻石余额充足"}
         remaining = None
         if kind == "stamina":
             count = self._observer.recognize(frame, roi=[70, 685, 270, 55])
@@ -1178,6 +1241,15 @@ class LeitingMcpRuntime:
                 items = self._observer.recognize(after, roi=[70, 685, 270, 55])
                 count = parse_remaining_count(" ".join(item["text"] for item in items))
                 verified = count is not None and remaining is not None and count < remaining
+            elif kind == "boss_single":
+                top_after = self._observer.recognize(after, roi=[400, 5, 165, 60])
+                d_after_nums = extract_integers(" ".join(it["text"] for it in top_after))
+                after_dia = max(d_after_nums) if d_after_nums else None
+                verified = (
+                    before_diamonds is not None
+                    and after_dia is not None
+                    and (before_diamonds - after_dia) == expected_price
+                )
             else:
                 items = self._observer.recognize(after, roi=price_roi)
                 verified = any("已激活" in item["text"] for item in items)
@@ -1262,6 +1334,8 @@ class LeitingMcpRuntime:
             tracker.reset()
             detector.reset()
         non_hp_streak = 0
+        pvp_hud_live = False
+        last_pvp_probe_ts = 0.0
         pre_confirm_clicks = 0
         last_ocr_ts = 0.0
         last_flush_ts = 0.0
@@ -1294,8 +1368,18 @@ class LeitingMcpRuntime:
                 hp_ok, hp_ratio, boss_active = self._hp_metrics(img)
                 tel.hp_ratio = hp_ratio
                 tel.boss_active = boss_active
+                if not hp_ok and pvp_hud_live and (loop_ts - last_pvp_probe_ts) >= 1.15:
+                    last_pvp_probe_ts = loop_ts
+                    probe_items = self._run_ocr_boxes(roi=[0, 0, 720, 150]) + self._run_ocr_boxes(roi=[100, 750, 520, 130])
+                    probe_merged = "".join(it["text"] for it in probe_items).replace(" ", "")
+                    if any(
+                        k in probe_merged
+                        for k in ("免费复活", "认输了", "已被击毁", "选择复仇方程", "给对手使坏", "剩余可选次数", "作恶成功", "战斗结算")
+                    ) or not self._is_pvp_combat_hud(probe_items):
+                        pvp_hud_live = False
+                        last_ocr_ts = 0.0
 
-                if hp_ok:
+                if hp_ok or pvp_hud_live:
                     if not combat_started:
                         combat_started = True
                         planner.reset_life(loop_ts)
@@ -1394,6 +1478,39 @@ class LeitingMcpRuntime:
 
                 items = self._run_ocr_boxes()
                 merged = "".join(it["text"] for it in items)
+                if self._is_pvp_combat_hud(items):
+                    pvp_hud_live = True
+                    combat_started = True
+                    non_hp_streak = 0
+                    last_pvp_probe_ts = loop_ts
+                    if dodge_t0 is None:
+                        dodge_t0 = loop_ts
+                    continue
+                if any(k in merged for k in ("选择复仇方程", "给对手使坏", "剩余可选次数")):
+                    tel.result = "settled"
+                    tel.note = "已出现 PVP 方程/使坏选卡界面，交还给调用方选卡"
+                    break
+                if allow_free_revive and "免费复活" in merged:
+                    pvp_free = next(
+                        (
+                            it
+                            for it in items
+                            if 330 <= it["center"][0] <= 630
+                            and 760 <= it["center"][1] <= 890
+                            and "免费复活" in it["text"].replace(" ", "")
+                            and not re.search(r"\d|钻石|购买|元", it["text"])
+                        ),
+                        None,
+                    )
+                    if pvp_free is not None:
+                        combat_started = True
+                        self._controller.post_click(*pvp_free["center"]).wait()
+                        tel.extra["free_revives_used"] = int(tel.extra.get("free_revives_used", 0)) + 1
+                        planner.reset_life(time.monotonic())
+                        tracker.reset()
+                        detector.reset()
+                        time.sleep(0.85)
+                        continue
                 score_page = any(
                     210 <= it["center"][1] <= 415 and it["text"].strip() in ("本次得分", "战斗结算", "竞赛结果")
                     and it["score"] >= .8
@@ -1438,17 +1555,24 @@ class LeitingMcpRuntime:
                         tel.note = "已返回关卡大厅"
                         break
 
-                    # 结算按钮：继续 / 确定 / 确认 / 领取（避免误点大厅右下角返回）
-                    is_vic = any(k in merged for k in ("战斗胜利", "挑战成功", "通关成功", "过关成功", "VICTORY"))
+                    # 结算按钮：继续 / 确定 / 确认 / 领取 / 返回队伍（避免误点大厅右下角返回）
+                    is_vic = any(k in merged for k in ("战斗胜利", "挑战成功", "通关成功", "过关成功", "挑战获得奖励", "伤害统计", "VICTORY"))
                     is_def = has_defeat_message(merged) or "失败" in merged
                     is_settle_ctx = is_vic or is_def or any(k in merged for k in ("本次得分", "战斗结算", "竞赛结果", "奖励"))
                     settle_btn = next(
                         (
                             it
                             for it in items
+                            if it["box"][1] >= 720 and it["text"].strip() == "返回队伍"
+                        ),
+                        None,
+                    ) or next(
+                        (
+                            it
+                            for it in items
                             if it["box"][1] >= 720
                             and (
-                                it["text"].strip() in ("继续", "确定", "确认", "领取", "点击继续", "点击屏幕继续")
+                                it["text"].strip() in ("继续", "确定", "确认", "领取", "退出队伍", "点击继续", "点击屏幕继续")
                                 or (it["text"].strip() == "返回" and (is_settle_ctx or it["box"][0] <= 520))
                             )
                         ),
@@ -1895,25 +2019,25 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
             "presets": {
                 "daily_full": [
                     "startup_and_home",
-                    "daily_shop_explore",
-                    "daily_stamina_friends",
                     "warehouse_maintain",
+                    "daily_stamina_friends",
+                    "sweep_events_and_boss",
+                    "challenge_overlimit",
+                    "challenge_cruise",
+                    "challenge_void_rift",
+                    "challenge_star_tower",
                     "daily_equipment_growth",
                     "daily_treasure_hunt",
+                    "daily_shop_explore",
                     "sweep_hero_and_levels",
                     "sweep_advance_materials",
-                    "sweep_events_and_boss",
                     "team_daily",
-                    "challenge_overlimit",
                     "challenge_endless",
                     "challenge_endless_group",
                     "challenge_endless_championship",
-                    "challenge_cruise",
-                    "challenge_star_tower",
-                    "challenge_void_rift",
-                    "challenge_evil_arena",
                     "daily_rotating_events",
                     "daily_mail_and_rewards",
+                    "challenge_evil_arena",
                     "session_report",
                 ],
                 "quick_daily": [
@@ -1943,8 +2067,8 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
         run_id: str | None = None,
     ) -> dict[str, Any]:
         """异步启动一个或多个游戏自动化任务（立刻返回 job_id，不会超时）。
-        每日定时使用 run_id="daily_stamina_YYYYMMDD"（本地日期），首次显式传入预算，同日买体力、转盘和 BOSS 扫荡共用。
-        例如 task_names=["startup_and_home", "sweep_events_and_boss", "challenge_endless"]。
+        每日定时使用 run_id="daily_stamina_YYYYMMDD"（本地日期），首次显式传入预算，同日买体力、转盘、BOSS 扫荡与超限模式共用。
+        建议每次按单模块或小批次派发并在战报返回 incomplete/failed 时看屏排障补跑。
         """
         rec = rt.start_tasks(
             task_names,
@@ -2046,19 +2170,25 @@ def create_mcp_server(runtime: LeitingMcpRuntime | None = None) -> Any:
     async def guarded_spend(
         kind: str, expected_price: int, run_id: str, return_screen: bool = True,
     ) -> list[Any]:
-        """显式扣钻。支持 stamina、overlimit_max、revive，按双帧价格、场景和既有 run_id 的预算核对。"""
+        """显式扣钻。支持 stamina、overlimit_max、boss_single、revive，按双帧价格、场景和既有 run_id 的预算核对。"""
         res = await asyncio.to_thread(
             rt.guarded_spend, kind, expected_price, run_id=run_id, return_screen=return_screen,
         )
         return _format_action_result(res, return_screen=return_screen)
 
     @mcp.tool(structured_output=False)
-    def dismiss_popups(
+    async def dismiss_popups(
         max_clicks: int = 4,
+        cancel_paid_prompts: bool = False,
         return_screen: bool = False,
     ) -> list[Any]:
-        """受防误扣钻护栏保护，自动连续点掉「我知道了 / 稍后参与 / 恭喜获得 / 继续战斗 / 领取」等无风险弹窗；遇到扣钻付费框立刻停手。"""
-        res = rt.dismiss_popups(max_clicks=max_clicks)
+        """受防误扣钻护栏保护，自动连续点掉「我知道了 / 稍后参与 / 恭喜获得 / 继续战斗 / 领取」等无风险弹窗；cancel_paid_prompts=True 时可安全点击付费弹窗上的「取消」键清障。"""
+        res = await asyncio.to_thread(
+            rt.dismiss_popups,
+            max_clicks=max_clicks,
+            cancel_paid_prompts=cancel_paid_prompts,
+            return_screen=return_screen,
+        )
         return _format_action_result(res, return_screen=return_screen)
 
     @mcp.tool()

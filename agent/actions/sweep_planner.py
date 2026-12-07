@@ -159,7 +159,9 @@ try:
             elif mode=="boss_targets":
                 from agent.actions.boss_daily import configure_stations
                 return configure_stations(context,param.get("station_targets"))
-            elif mode in ("boss_mode", "boss_quote") and SESSION.run_id.startswith("daily_stamina_"):
+            elif mode in ("boss_mode", "boss_quote") and (
+                SESSION.run_id.startswith("daily_stamina_") or SESSION.config.diamond_budget >= 50
+            ):
                 from agent.actions.boss_daily import run_boss
                 return run_boss(context, param.get("station_targets"), resume=mode=="boss_quote")
             elif mode == "boss_mode":
@@ -177,18 +179,31 @@ try:
             claim_double: bool,
         ) -> None:
             swept = pages = 0
+            transient_retries = 0
             previous_page = None
             terminal = "incomplete"
             reason = "达到本轮遍历上限"
             while swept < 60 and not stop_requested():
                 status = self._dismiss_sweep_result_overlay(context, controller, claim_double=claim_double)
-                if status in ("no_stamina", "blocked"):
-                    reason = "体力不足" if status == "no_stamina" else "弹窗仍遮挡快速扫荡"
+                if status == "no_stamina":
+                    reason = "体力不足"
+                    break
+                if status == "blocked":
+                    if transient_retries < 2:
+                        transient_retries += 1
+                        time.sleep(0.8)
+                        continue
+                    reason = "弹窗仍遮挡快速扫荡"
                     break
                 controller.post_screencap().wait()
                 image = controller.cached_image
                 title = _collect_ocr_boxes(context, image, "快速扫荡", [190, 75, 340, 105])
                 if not title:
+                    if transient_retries < 2:
+                        transient_retries += 1
+                        self._dismiss_sweep_result_overlay(context, controller, claim_double=claim_double)
+                        time.sleep(0.7)
+                        continue
                     reason = "未能确认快速扫荡列表"
                     break
                 buttons = _collect_ocr_boxes(context, image, "扫荡", [465, 340, 225, 740])
@@ -223,8 +238,14 @@ try:
                             status = "swept"
                     if status == "swept":
                         swept += 1
+                        transient_retries = 0
                         SESSION.update_task_evidence("sweep_hero_and_levels", metrics={"英雄扫荡次数": swept})
                         previous_page = None
+                        break
+                    if status != "no_stamina" and transient_retries < 2:
+                        # 刚刚点扫荡瞬间被突发的赛事邀请/奖励弹窗打断并已清掉，回到列表顶层重新核对继续扫
+                        transient_retries += 1
+                        status = "retry"
                         break
                     reason = {"no_stamina": "体力不足", "blocked": "弹窗遮挡"}.get(status, "未确认扫荡结算")
                     break
@@ -245,7 +266,7 @@ try:
                     time.sleep(.7)
                     pages += 1
                     continue
-                if status not in ("swept", "backpack_full"):
+                if status not in ("swept", "backpack_full", "retry"):
                     break
 
             message = f"英雄材料扫荡 {swept} 次；{reason}"
@@ -715,15 +736,26 @@ try:
                 controller.post_screencap().wait()
                 image = controller.cached_image
 
-                # 检查体力不足弹窗
-                invite = _collect_ocr_boxes(context, image, "无尽限时小组赛|无尽争霸赛", [60, 200, 600, 170])
+                # 检查突发赛事海报（「无尽限时小组赛 / 无尽争霸赛」）：兼容滑入动画与右上角白 × 关闭，绝不一帧漏读就判死刑
+                invite = _collect_ocr_boxes(
+                    context, image, "无尽限时小组赛|无尽争霸赛|随机匹配另外49名玩家", [40, 185, 640, 860]
+                )
                 if invite:
-                    later = _collect_ocr_boxes(context, image, r"^稍\s*后\s*参\s*与$", [55, 1060, 310, 155])
-                    if not later:
-                        return "blocked"
-                    x, y, w, h, _ = later[0]
-                    controller.post_click(x + w // 2, y + h // 2).wait()
-                    time.sleep(.8)
+                    later = _collect_ocr_boxes(context, image, r"稍\s*后\s*参\s*与|稍后", [40, 960, 360, 280])
+                    if later:
+                        x, y, w, h, _ = later[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(.85)
+                        continue
+                    close_x = _collect_ocr_boxes(context, image, r"[xX×]", [610, 130, 100, 120])
+                    if close_x:
+                        x, y, w, h, _ = close_x[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(.85)
+                        continue
+                    # 按钮仍在动画渐显时先点左侧固定「稍后参与」安全坐标 (202, 1138)，绝不触碰右侧「立即参加」
+                    controller.post_click(202, 1138).wait()
+                    time.sleep(.85)
                     continue
 
                 no_stamina = context.run_recognition(
@@ -762,7 +794,7 @@ try:
                 body_texts, _ = ocr_region_texts(context, image, [80, 340, 560, 360])
                 body_merged = "".join(body_texts)
                 if any(k in body_merged for k in ("钻石", "购买", "花费", "消费", "充值")):
-                    cancel = _collect_ocr_boxes(context, image, "取\\s*消|放弃|关闭", [60, 640, 320, 260])
+                    cancel = _collect_ocr_boxes(context, image, "取\\s*消|放弃|关闭", [60, 545, 320, 355])
                     if cancel:
                         cx, cy, cw, ch, _ = cancel[0]
                         controller.post_click(cx + cw // 2, cy + ch // 2).wait()

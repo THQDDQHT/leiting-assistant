@@ -262,13 +262,17 @@ def try_pick_cruise_equation(
         if any(tok in "".join(still_hdr) for tok in ("选择增益方程", "增益方程", "选择方程", "选择协议", "选择模块")):
             controller.post_click(cx, cy).wait()
             time.sleep(0.8)
-    controller.post_screencap().wait()
-    after_hdr, _ = ocr_region_texts(context, controller.cached_image, [100, 215, 520, 115])
-    if any(tok in "".join(after_hdr) for tok in ("选择增益方程", "增益方程", "选择方程", "选择协议", "选择模块")):
-        logger.warning("巡航方程点击卡位 %d 后界面仍停留在选择增益方程", choice.index)
-        return False
-    logger.info("巡航方程已选择卡位 %d（%s）", choice.index, choice.reason)
-    return True
+    for wait_idx in range(4):
+        controller.post_screencap().wait()
+        after_hdr, _ = ocr_region_texts(context, controller.cached_image, [100, 215, 520, 115])
+        if not any(tok in "".join(after_hdr) for tok in ("选择增益方程", "增益方程", "选择方程", "选择协议", "选择模块")):
+            logger.info("巡航方程已选择卡位 %d（%s）", choice.index, choice.reason)
+            return True
+        if wait_idx == 1:
+            controller.post_click(cx, cy).wait()
+        time.sleep(0.55)
+    logger.warning("巡航方程点击卡位 %d 后界面仍停留在选择增益方程", choice.index)
+    return False
 
 
 def handle_revive_popup_with_context(
@@ -323,28 +327,45 @@ def _detect_and_handle_settlement(
     if player_hp_bar_visible:
         return None
 
-    banner_texts, _ = ocr_region_texts(context, image, [80, 180, 560, 460])
+    banner_texts, _ = ocr_region_texts(context, image, [80, 180, 560, 490])
     banner = "".join(banner_texts)
     result_kind: BattleResultKind | None = None
-    if any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "作恶成功", "VICTORY")):
+    is_void_coop_settle = any(k in banner for k in ("挑战获得奖励", "伤害统计"))
+    if is_void_coop_settle or any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "作恶成功", "VICTORY")):
         result_kind = "victory"
     elif has_defeat_message(banner):
         result_kind = "defeat"
     elif any(k in banner for k in ("本次得分", "战斗结算", "竞赛结果", "挑战用时", "挑战结束")):
         result_kind = "settled"
 
+    btn_detail = None
+    if is_void_coop_settle:
+        # 虚空讨伐 3 人组队结算页：优先点右侧「返回队伍」留在原队连打下一把
+        btn_detail = context.run_recognition(
+            "Helper_OcrRegion",
+            image,
+            pipeline_override={
+                "Helper_OcrRegion": {
+                    "recognition": "OCR",
+                    "expected": "返\\s*回\\s*队\\s*伍",
+                    "roi": [380, 1040, 320, 180],
+                }
+            },
+        )
+
     # 战斗已经开始且顶部血条消失后，检查底部结算按钮（注意排除大厅右下角 x>520 的「返回」按钮及左侧「放弃本局」）
-    btn_detail = context.run_recognition(
-        "Helper_OcrRegion",
-        image,
-        pipeline_override={
-            "Helper_OcrRegion": {
-                "recognition": "OCR",
-                "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意|点击空白",
-                "roi": [100, 660, 560, 560],
-            }
-        },
-    )
+    if not (btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None)):
+        btn_detail = context.run_recognition(
+            "Helper_OcrRegion",
+            image,
+            pipeline_override={
+                "Helper_OcrRegion": {
+                    "recognition": "OCR",
+                    "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回队伍|退出队伍|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意|点击空白",
+                    "roi": [80, 660, 580, 560],
+                }
+            },
+        )
     if not (btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None)):
         return None
     lower_text = "".join(getattr(item, "text", "") for item in (getattr(btn_detail, "all_results", None) or ()))
@@ -358,13 +379,19 @@ def _detect_and_handle_settlement(
         time.sleep(.45)
         controller.post_screencap().wait()
         frame = controller.cached_image
-        after, _ = ocr_region_texts(context, frame, [80, 180, 560, 460])
+        after, _ = ocr_region_texts(context, frame, [80, 180, 560, 490])
         after_merged = "".join(after)
         if any(k in after_merged for k in ("选择增益方程", "增益方程", "选择方程")):
             return "victory"
         buttons, _ = ocr_region_texts(context, frame, [max(0, x-12), max(0, y-10), w+24, h+20])
-        still_button = any(re.fullmatch(r"继续|确定|确认|确定结算|领取奖励|领取|返回大厅|点击屏幕继续|点击继续", t.replace(" ", "")) for t in buttons)
-        if after and not still_button and not any(k in after_merged for k in ("本次得分", "战斗结算", "竞赛结果")):
+        still_button = any(
+            re.fullmatch(
+                r"继续|确定|确认|确定结算|领取奖励|领取|返回队伍|退出队伍|返回大厅|点击屏幕继续|点击继续",
+                t.replace(" ", ""),
+            )
+            for t in buttons
+        )
+        if after and not still_button and not any(k in after_merged for k in ("本次得分", "战斗结算", "竞赛结果", "伤害统计")):
             return result_kind or "settled"
     SESSION.add_note("战后按钮已点击，仍待确认离开结算页")
 

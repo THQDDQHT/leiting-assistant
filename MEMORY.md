@@ -155,6 +155,22 @@
   - 同步对齐 `assets/interface.json`（补注册 `daily_equipment_growth` 与 `daily_rotating_events`，重排 `warehouse_maintain -> daily_equipment_growth -> daily_treasure_hunt`，校准 `vip_full_daily` 零钻预设）、打包同步 `THQD` 的 **`mfa\` 与 `install\` 双目录**，并将 `game-hub` 与 `C:\Users\HQD\.dsh\storages\schedule.json` 的 `leiting` 单轮超时上调至 `75` 分钟（同步清除 `game-hub/AGENTS.md` 残留的第一队养成描述）。
 - **最终双端与实机连跑状态（2026-12-06 下午）**：Mac `pytest` **104 passed**；`THQD` `pytest` **102 passed, 2 skipped**；真机五任务连跑 `job_164948_29ad6a`（`startup_and_home -> daily_rotating_events -> challenge_star_tower -> challenge_evil_arena -> session_report`）5/5 全部 `completed`，全程 `diamonds_spent=0`（`27607 -> 27607`）。
 
+### 2026-12-07 四大长周期活动置顶、BOSS 单框扣钻与 DSH 每日独立子代理 + AI 看屏破障闭环
+
+- **2026-12-07 凌晨日志与截图根因复盘**：
+  1. **`dsh` 跨天污染与时间上限误杀**：跨天复用 `leiting` 子代理导致继承前一日临时冲「全员恶人」指令（耗时 39 分钟连打 6 场），且 `dsh web` 未重启时内存覆写 `schedule.json` 回旧的 45 分钟文案，导致 `超限模式 / 深空巡航 / 虚空裂隙 / 逐星长阶` 当日 0 执行。
+  2. **BOSS 无票单次 100 钻弹窗中断（`boss_daily.py`）**：免费门票 `x0` 时点击「四象罗盘·噩梦」扫荡弹出单行框 `今日[门票]已用完，是否消耗100钻石进行扫荡？ [取消] [确认]`，已新增 `read_single_diamond_prompt` + `submit_single_diamond_prompt` 双帧核价与余额核验（预算不足时安全点 `取消`），扫完当前档位继续扫后续空间站至 `0` 剩余。
+  3. **英雄扫荡遇赛事海报一帧早退（`sweep_planner.py`）**：扩宽 `无尽限时小组赛` 海报 `稍后参与` 与右上角 `×` 识别及渐显兜底点击 `(202, 1138)`，并在 `_run_dynamic_list_sweep` 增加突发弹窗清障后的列表重试。
+  4. **超限 12/12 满额推进、虚空裂隙连打与深空巡航提额**：`RuntimeSession.allows_spend` 将 `overlimit_max*`、`overlimit_*_revive`、`boss_single` 纳入 `daily_stamina_*` 共用账本；`challenge_overlimit` 默认目标调为 `12/12`（花钻拿满所有已开放关卡）；`challenge_void_rift` `max_battles_per_run` 提至 `6`（支持返大厅自动重入与次数耗尽停手）；`challenge_cruise` `max_nodes_per_run` 提至 `15`。
+  5. **藏宝图延迟领奖与夺宝免费加速收尾（`rotating_events.py` + `treasure_star.py`）**：藏宝图点击光点后多帧轮询消化延迟 `恭喜获得` 弹窗；VIP 宝箱 `免费加速` 核验冷却倒计时不再误标 `incomplete`。
+  6. **MCP AI 救场解绑（`agent/mcp_server.py`）**：付费弹窗上放行纯 `取消/关闭/放弃/稍后参与/认输了` 安全退出点击，`dismiss_popups` 新增 `cancel_paid_prompts=True`，`guarded_spend` 新增 `boss_single`（50/100 钻），并同步 PVP `VS/Lv` 顶栏 HUD 与 `免费复活` 至独立 `start_yolo_combat`。
+  7. **`game-hub` 与 `schedule.json` 编排重构**：取消人为总时长硬上限（`max_duration_minutes: null`，切片仅作死锁巡检），改为每日新建 `<id>-YYYYMMDD` 干净子代理杜绝跨天污染，置顶四大长周期痛点玩法（BOSS → 超限 12/12 → 深空巡航 → 虚空裂隙），并强制要求 AI 对任何 `incomplete/failed` 执行看屏清障 + 单模块补跑闭环。
+  8. **多轮真机实测与深层边界根治（2026-12-07 下午连跑闭环）**：
+     - **超限模式（3 轮真机验证，新通关 9 场、仙女座拿满 `12/12` + 方案 B 按小关止损熔断）**：确认 `200` 钻 MAX 试用按小关本赛季永久解锁（解锁后显示 `已激活`，识别后直点 `挑战` 不重复买也不早退），未熔断关卡启用 VIP 免费复活 + 单局最多 2 次 `20/40` 钻复活；新增左上角关卡标题栏 `_read_stage_header`（`[75, 200, 270, 65]`）去重防右墙重复刷关；新增跨会话持久化账本 `OverlimitBreakerLedger`（`runtime/overlimit_breaker.json`），同一小关满配（MAX + 付费复活）累计战败 `2` 次立即触发本期止损熔断，自动降级为每日最多 1 次严格 `0` 钻试打（禁买 MAX、禁付费复活，仅用已激活 MAX 与 VIP 免费复活），并在总览 `活动时间` 双日期换期或多站进度归零时自动重置新赛季记录。
+     - **深空巡航（5 轮真机验证，攻克 3 个星图节点 + 3 次方程选卡）**：剔除 `Cruise_PageReady` 宽泛 `挑\s*战` 防止在其他页面误命中，收紧 `Router_ClickHomeButton` 为 `首\s*页`（`[15, 112, 95, 58]`）；`try_pick_cruise_equation` 改为多帧轮询等待选卡飞入动画结束并结合星图剩余目标减少作为胜利凭证；星图升级为打 BOSS 前四向滑动巡视（防漏掉左侧视野外红骷髅守卫）+ 剔除黑洞白炽光晕（`white_hot < 25`）的 BOSS 底座识别 + 对齐开启 `20/40` 钻复活与单节点 1 次战败重试。
+     - **虚空裂隙（4 轮真机验证，实测单轮 2 连胜 0 钻、累计刷出十余个裂隙宝箱且未动用户宝箱库存）**：兼容 PP-OCR 繁体 `虛空裂隙`；补齐实机 4 阶段组队状态机 `_prepare_void_crusade_battle`（点 `集结战斗` -> 半透明队伍列表点 `快速加入`/`创建队伍` -> 普通队员点 `y=1150..1279` 精确 `^准\s*备$`、队长等 2 名队友 `已准备` 再点 `开始战斗` -> 优先确认 `是否强制挑战` / `有成员取消了战斗准备` 弹窗 -> 容忍开战前 1.5~3s 黑场过场帧）；3 人结算页识别 `挑战获得奖励 / 伤害统计` 并优先点 `返回队伍` `(539, 1134)` 原队无缝连打；`秘钥工坊` 与 `裂隙远征令` 增设多帧轮询兼容联网加载圈，修正任务窗关闭 `×` 为 `(654, 181)`。
+     - **BOSS 模式（真机复验 `job_185112_98d7a9` 全绿 `completed`）**：实机采图校准单行确认框真实坐标（正文 `y=584` `SINGLE_PROMPT_ROI=[45,450,630,215]`，按钮 `y=717` `[80/360,660,280,150]`，同步更新 `MCP_PURCHASES["boss_single"]` 为 `(503, 736)`）；新增 `_read_remaining_count` 兼容 PP-OCR 拆框（`本周剩余` + `0次`）与全角数字（`４次`）；剔除详情页恒显的 `消耗金币` 误判，精准识别全模式上限弹窗 `今日已用尽，明天再来继续挑战吧`（点居中 `确认` 后立即结束后续空间站巡检并保留 `活动[...]｜今日BOSS可挑战次数已用完`）与未首通提示 `挑战通过一次关卡后，才可以进行扫荡`；`sweep_planner` 放开任意 `diamond_budget>=50` 的补跑会话统一走 `run_boss`。
+
 ## 关键业务约束（从用户需求继承）
 
 - **无尽赛事范围**：好友竞赛、无尽限时小组赛和无尽争霸赛已获用户授权。跳过世界竞赛和其他 PVP 入口。

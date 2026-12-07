@@ -701,7 +701,7 @@
         "opt_overlimit_target": {
             "type": "select",
             "label": "四星座目标进度",
-            "default_case": "nine",
+            "default_case": "twelve",
             "cases": [
                 {
                     "name": "nine",
