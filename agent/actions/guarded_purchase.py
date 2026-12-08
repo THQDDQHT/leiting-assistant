@@ -9,6 +9,7 @@ from agent.core.ocr_utils import parse_remaining_count
 from agent.core.runtime_state import SESSION
 from agent.core.safety_guard import AssetSafetyGuard, OfferFrame
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import (
     keyword_matched_min_confidence,
     ocr_region_items,
@@ -64,7 +65,7 @@ def capture_offer_frames(
     controller: Any = None,
 ) -> list[OfferFrame]:
     """连续采样多帧扣钻页面并提取上下文与价格 OCR。"""
-    ctrl = controller if controller is not None else context.tasker.controller
+    ctrl = get_controller(context, controller)
     frames: list[OfferFrame] = []
     for idx in range(frame_count):
         if idx > 0 and poll_interval > 0:
@@ -104,7 +105,7 @@ def execute_guarded_purchase(
     max_revives: int | None = None,
 ) -> tuple[bool, int, str]:
     """执行单次带双帧护栏的扣钻点击。若提供 count_roi，则要求购买前剩余>0且购买后次数减少。"""
-    ctrl = controller if controller is not None else context.tasker.controller
+    ctrl = get_controller(context, controller)
     before_remaining: int | None = None
     if count_roi:
         ctrl.post_screencap().wait()
@@ -143,28 +144,32 @@ def execute_guarded_purchase(
     if post_click_wait > 0:
         time.sleep(post_click_wait)
 
-    # 清理可能弹出的「恭喜获得 / 领取 / 确定」提示框，确保下一轮观测干净
+    # 仅在确认弹出「恭喜获得 / 获得奖励 / 领取成功」且无付费风险时清理领奖回执，严禁误点其他二次确认窗
     if stop_requested():
         return False, 0, "已发送扣钻触控，交接后须核对到账"
     ctrl.post_screencap().wait()
     post_img = ctrl.cached_image
-    claim_detail = context.run_recognition(
-        "Helper_OcrRegion",
-        post_img,
-        pipeline_override={
-            "Helper_OcrRegion": {
-                "recognition": "OCR",
-                "expected": "领取|确定|确\\s*认",
-                "roi": [140, 660, 500, 520],
-            }
-        },
-    )
-    if not stop_requested() and claim_detail and getattr(claim_detail, "hit", False) and getattr(claim_detail, "box", None):
-        cx, cy, cw, ch = claim_detail.box
-        ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
-        time.sleep(0.6)
-        ctrl.post_screencap().wait()
-        post_img = ctrl.cached_image
+    post_body, _ = ocr_region_texts(context, post_img, [80, 160, 560, 480])
+    post_merged = "".join(post_body)
+    is_reward_modal = any(k in post_merged for k in ("恭喜获得", "获得奖励", "领取成功"))
+    if is_reward_modal and not screen_has_spend_risk(post_body, image=post_img, include_buy_word=True):
+        claim_detail = context.run_recognition(
+            "Helper_OcrRegion",
+            post_img,
+            pipeline_override={
+                "Helper_OcrRegion": {
+                    "recognition": "OCR",
+                    "expected": "^领\\s*取$|^确\\s*定$|^确\\s*认$",
+                    "roi": [160, 720, 400, 460],
+                }
+            },
+        )
+        if not stop_requested() and claim_detail and getattr(claim_detail, "hit", False) and getattr(claim_detail, "box", None):
+            cx, cy, cw, ch = claim_detail.box
+            ctrl.post_click(cx + cw // 2, cy + ch // 2).wait()
+            time.sleep(0.6)
+            ctrl.post_screencap().wait()
+            post_img = ctrl.cached_image
 
     if count_roi and before_remaining is not None:
         after_remaining = _read_remaining_count(context, post_img, count_roi)
@@ -205,7 +210,7 @@ try:
             buy_target = param.get("buy_target", [360, 770])
             min_confidence = float(param.get("min_confidence", 0.90))
 
-            controller = context.tasker.controller
+            controller = get_controller(context)
             purchased = 0
             total_cost = 0
             stop_reason = ""
@@ -244,7 +249,7 @@ try:
                     remaining = _read_remaining_count(context, controller.cached_image, count_roi)
                 stamina_status = (
                     "warning"
-                    if remaining != 0 and (stop_reason or purchased == max_purchases) and max_purchases > 0
+                    if remaining != 0 and bool(stop_reason) and max_purchases > 0
                     else None
                 )
                 SESSION.update_task_evidence(

@@ -8,13 +8,22 @@ from pathlib import Path
 import cv2
 
 from agent.actions.daily_panel import Panel
-from agent.actions.equipment_growth import VERIFIED_SERIES
 from agent.core.runtime_state import SESSION
 from agent.core.safety_guard import AssetSafetyGuard, OfferFrame
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import extract_ticket_int, resolve_asset_path
 from agent.recognitions.diamond_price_reco import ocr_region_items
 
-COST_ICON = Path(__file__).resolve().parents[2] / "assets/resource/image/boss_diamond_cost.png"
+VERIFIED_SERIES = {
+    "寒霜壁垒": {
+        "天龙座": "寒霜壁垒",
+        "白鸟座": "辉光折跃弹",
+        "仙女座": "急袭歼灭炮",
+        "天马座": "星云冰河",
+    }
+}
+COST_ICON = resolve_asset_path("image", "boss_diamond_cost.png")
+SINGLE_BOSS_ALLOWED_COSTS = (50, 100)
 QUOTA = re.compile(r"当前BOSS(?:今日|本周)还可挑战(\d+)次[,，、]?BOSS模式今日还可挑战(\d+)次")
 SINGLE_DIAMOND_PROMPT = re.compile(r"是否消耗(\d{2,3})钻石进行扫荡[?？]?")
 SINGLE_PROMPT_ROI = [45, 450, 630, 215]
@@ -333,7 +342,8 @@ def submit(context, page, tickets, icon):
         if previous:
             # Cancellation has returned to the original unsubmitted quote.
             SESSION.resolve_spend(previous,clicked=False)
-        decision=guard.evaluate_purchase(frames,allowed_costs=[amount],required_keywords=["扫荡"])
+        multi_allowed = tuple(range(50, max(50, n * 200) + 1, 50))
+        decision=guard.evaluate_purchase(frames,allowed_costs=multi_allowed,required_keywords=["扫荡"])
         if not decision.approved:
             return 0,None,decision.reason
         try:
@@ -344,8 +354,16 @@ def submit(context, page, tickets, icon):
         if debit:
             SESSION.resolve_spend(debit,clicked=False)
         return 0,None,"外部停止"
-    # Once the input is submitted, keep an ambiguous debit pending instead of retrying.
-    if not page.click(button):
+    if stop_requested():
+        if debit:
+            SESSION.resolve_spend(debit,clicked=False)
+        return 0,None,"外部停止"
+    if not button:
+        if debit:
+            SESSION.resolve_spend(debit,clicked=False)
+        return 0,None,"扫荡确认键缺失"
+    bx,by,bw,bh=button[:4]
+    if not page.controller.post_click(bx+bw//2,by+bh//2).wait().succeeded:
         return 0,None,"扫荡提交结果待核实"
     from agent.actions.sweep_planner import LtSweepPlannerAction
     confirmed = False
@@ -367,7 +385,8 @@ def submit(context, page, tickets, icon):
             state=LtSweepPlannerAction._dismiss_sweep_result_overlay(context,page.controller,claim_double=False)
             after=fresh(context)
             box=after.find(r"[xX×]\d+",[578,251,136,57])
-            if state=="swept" or (box and tickets-int(box[4][1:])==n):
+            after_t = extract_ticket_int(box[4]) if box else None
+            if state=="swept" or (after_t is not None and tickets is not None and tickets - after_t == n):
                 return n,left-n,"已核对免费扫荡"
         if debit:
             # Close only a recognized reward overlay so the post-purchase balance becomes visible.
@@ -427,7 +446,8 @@ def read_single_diamond_prompt(page):
     amount = int(m.group(1))
     rel_scores = [c for t, c in items if any(k in t for k in ("消耗", "钻石", "扫荡", str(amount)))]
     confidence = min(rel_scores) if rel_scores else min(c for _, c in items)
-    return amount, confidence, confirm_btn, cancel_btn
+    raw_texts = tuple(t for t, _ in items)
+    return amount, confidence, confirm_btn, cancel_btn, raw_texts
 
 
 def submit_single_diamond_prompt(context, page, *, station: str, tier: str, rem_before: int | None):
@@ -435,7 +455,8 @@ def submit_single_diamond_prompt(context, page, *, station: str, tier: str, rem_
     first = read_single_diamond_prompt(page)
     if not first:
         return 0, False, "单次钻石扫荡框未识别"
-    amount, conf1, _, cancel_btn = first
+    amount, conf1, _, cancel_btn = first[:4]
+    raw1 = first[4] if len(first) > 4 else (f"{station}({tier})是否消耗{amount}钻石进行扫荡",)
     if not SESSION.allows_spend("boss_sweep") or not SESSION.can_spend(amount):
         page.click(cancel_btn)
         return 0, True, "免费门票已用完"
@@ -445,17 +466,17 @@ def submit_single_diamond_prompt(context, page, *, station: str, tier: str, rem_
     if not second or second[0] != amount or stop_requested():
         second_page.click(second_page.find("取消", SINGLE_CANCEL_ROI))
         return 0, False, "两帧单次钻石扫荡报价不一致"
-    _, conf2, confirm_btn, cancel_btn2 = second
+    _, conf2, confirm_btn, cancel_btn2 = second[:4]
+    raw2 = second[4] if len(second) > 4 else (f"{station}({tier})是否消耗{amount}钻石进行扫荡",)
     if amount <= 0 or before is None or before < amount or balance(second_page) != before:
         second_page.click(cancel_btn2)
         return 0, False, "当前余额未核实"
-    prompt_label = f"{station}({tier})是否消耗{amount}钻石进行扫荡"
     frames = [
-        OfferFrame((prompt_label, "钻石", "扫荡"), (str(amount),), conf1),
-        OfferFrame((prompt_label, "钻石", "扫荡"), (str(amount),), conf2),
+        OfferFrame(raw1, (str(amount),), conf1),
+        OfferFrame(raw2, (str(amount),), conf2),
     ]
     decision = AssetSafetyGuard(SESSION).evaluate_purchase(
-        frames, allowed_costs=[amount], required_keywords=["钻石", "扫荡"]
+        frames, allowed_costs=SINGLE_BOSS_ALLOWED_COSTS, required_keywords=["钻石", "扫荡"]
     )
     if not decision.approved:
         second_page.click(cancel_btn2)
@@ -468,6 +489,9 @@ def submit_single_diamond_prompt(context, page, *, station: str, tier: str, rem_
     if stop_requested():
         SESSION.resolve_spend(debit, clicked=False)
         return 0, False, "外部停止"
+    if not confirm_btn:
+        SESSION.resolve_spend(debit, clicked=False)
+        return 0, False, "单次钻石扫荡确认键缺失"
     if not second_page.click(confirm_btn):
         return 0, False, "单次钻石扫荡提交待核实"
     from agent.actions.sweep_planner import LtSweepPlannerAction
@@ -487,7 +511,8 @@ def submit_single_diamond_prompt(context, page, *, station: str, tier: str, rem_
             SESSION.resolve_spend(debit, clicked=True)
             return 1, False, "已核对单次钻石扫荡"
         if state == "swept" and rem_before is not None and chk_rem is not None and chk_rem < rem_before and chk_bal is not None and chk_bal <= before:
-            actual = before - chk_bal if 0 < (before - chk_bal) <= amount else amount
+            diff = before - chk_bal
+            actual = diff if 0 <= diff <= amount else amount
             SESSION.reconcile_spend(debit, actual, f"{station}({tier}) 单次扫荡，实扣 {actual} 钻")
             return 1, False, "已核对单次钻石扫荡"
     return 0, False, "单次钻石扫荡结果待核实"
@@ -595,10 +620,12 @@ def run_boss(context, targets=None, resume=False, configure_up=False):
     page = Panel(context)
     total, left, reason = 0,None,"未读到全模式剩余次数"
     saw_zero_quota = False
+    had_station_error = False
     icon = cv2.imread(str(COST_ICON))
     if resume:
         tickets_box=page.find(r"[xX×]\d+",[578,251,136,57])
-        total,left,reason=submit(context,page,int(tickets_box[4][1:]) if tickets_box else 0,icon)
+        t_val = extract_ticket_int(tickets_box[4]) if tickets_box else 0
+        total,left,reason=submit(context,page,t_val or 0,icon)
     else:
         if targets:
             stations = sorted(BOSS_STATIONS,key=lambda s:next((i for i,k in enumerate(targets) if k in s[1] or k in s[0]),99))
@@ -611,11 +638,13 @@ def run_boss(context, targets=None, resume=False, configure_up=False):
                 break
             page=_return_to_boss_hub(context,BOSS_STATIONS)
             if page is None:
+                had_station_error = True
                 break
             if not page.click(page.find(pattern+"空间站",[35,332,650,770])):
                 if _is_boss_hub(page,BOSS_STATIONS):
                     page.controller.post_click(*fallback_xy).wait()
                 else:
+                    had_station_error = True
                     continue
             page=fresh(context,1)
             seen=set()
@@ -639,8 +668,8 @@ def run_boss(context, targets=None, resume=False, configure_up=False):
                         SESSION.update_task_evidence(TASK,metrics={"当前BOSS目标奖励":picked,"当前BOSS装备UP":target})
                         page=Panel(context)
                     ticket=page.find(r"[xX×]\d+",[578,251,136,57])
-                    tickets=int(unicodedata.normalize("NFKC",ticket[4])[1:]) if ticket else None
-                    if tickets==0 and (not SESSION.allows_spend("boss_sweep") or SESSION.diamonds_remaining_budget<50):
+                    tickets=extract_ticket_int(unicodedata.normalize("NFKC",ticket[4])) if ticket else None
+                    if (tickets is None or tickets == 0) and (not SESSION.allows_spend("boss_sweep") or SESSION.diamonds_remaining_budget < 50):
                         reason="免费门票已用完"
                         break
                     button=page.find("扫荡",BUTTON)
@@ -673,13 +702,15 @@ def run_boss(context, targets=None, resume=False, configure_up=False):
                                 break
                             page=fresh(context)
                             after_rem=_read_remaining_count(page)
+                            if left is not None and left>0:
+                                left=max(0,left-n_single)
                             if after_rem==0:
                                 saw_zero_quota=True
                             elif after_rem is not None and after_rem>0:
+                                if left==0:
+                                    break
                                 seen.discard(tier)
                                 continue
-                            if left is not None and left>0:
-                                left=max(0,left-n_single)
                             if left==0:
                                 break
                             arrow_x=35 if tier=="nightmare" else 685
@@ -724,6 +755,8 @@ def run_boss(context, targets=None, resume=False, configure_up=False):
         or (
             left is None
             and saw_zero_quota
+            and not had_station_error
+            and not stop_requested()
             and reason in ("未读到全模式剩余次数", "已检查站点当前无剩余次数", "已核对单次钻石扫荡", "已核对直接扫荡结算")
             and not any(r.status == "pending" for r in SESSION.spend_records)
         )

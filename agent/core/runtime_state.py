@@ -64,6 +64,7 @@ class RuntimeSession:
         self._battle_id = ""
         self.task_results: dict[str, TaskResultRecord] = {}
         self._task_start_monotonic: dict[str, float] = {}
+        self._task_params: dict[str, dict[str, Any]] = {}
         self.resources_before: Optional[dict[str, int | None]] = None
         self.resources_after: Optional[dict[str, int | None]] = None
         self.notes: list[str] = []
@@ -78,6 +79,7 @@ class RuntimeSession:
             self._battle_id = ""
             self.task_results.clear()
             self._task_start_monotonic.clear()
+            self._task_params.clear()
             self.resources_before = None
             self.resources_after = None
             self.notes.clear()
@@ -87,6 +89,7 @@ class RuntimeSession:
         *,
         vip_no_ads: Optional[bool] = None,
         diamond_budget: Optional[int] = None,
+        diamond_budget_cap: Optional[int] = None,
         webhook_url: Optional[str] = None,
         combat_mode: Optional[str] = None,
     ) -> SessionConfig:
@@ -95,6 +98,8 @@ class RuntimeSession:
                 self.config.vip_no_ads = bool(vip_no_ads)
             if diamond_budget is not None and self.ledger is None:
                 self.config.diamond_budget = max(0, int(diamond_budget))
+            if diamond_budget_cap is not None and self.ledger is None:
+                self.config.diamond_budget = min(self.config.diamond_budget, max(0, int(diamond_budget_cap)))
             if webhook_url is not None:
                 self.config.webhook_url = str(webhook_url).strip()
             if combat_mode is not None:
@@ -187,9 +192,12 @@ class RuntimeSession:
             if self.ledger:
                 self.ledger.resolve(record.reservation_id, clicked=clicked)
             elif not clicked:
-                self._spend_records.remove(record)
+                if record in self._spend_records:
+                    self._spend_records.remove(record)
             if clicked:
                 record.status = "confirmed"
+            else:
+                record.status = "cancelled"
 
     def reconcile_spend(self, record: SpendRecord, actual_amount: int, reason: str | None = None) -> None:
         actual = int(actual_amount)
@@ -199,18 +207,48 @@ class RuntimeSession:
             raise ValueError(f"实扣金额 {actual} 超过预留金额 {record.amount}")
         with self._lock:
             if self.ledger:
-                self.ledger.reconcile(record.reservation_id, actual, reason)
-            elif actual == 0:
+                outcome = self.ledger.reconcile(record.reservation_id, actual, reason)
+                if outcome is not None:
+                    record.amount, record.status = outcome
+                    if reason is not None and record.status == "confirmed":
+                        record.reason = reason
+                return
+            if actual == 0:
                 if record in self._spend_records and record.status == "pending":
                     self._spend_records.remove(record)
-            if actual == 0:
-                record.amount = 0
-                record.status = "cancelled"
-            else:
-                record.amount = actual
-                if reason is not None:
-                    record.reason = reason
-                record.status = "confirmed"
+                    record.amount = 0
+                    record.status = "cancelled"
+                return
+            record.amount = actual
+            if reason is not None:
+                record.reason = reason
+            record.status = "confirmed"
+
+    def reconcile_pending_by_id(
+        self, reservation_id: str, actual_amount: int, reason: str | None = None
+    ) -> tuple[int, str] | None:
+        with self._lock:
+            if self.ledger:
+                return self.ledger.reconcile(reservation_id, actual_amount, reason)
+            target = next((r for r in self._spend_records if r.reservation_id == reservation_id), None)
+            if target is None:
+                return None
+            self.reconcile_spend(target, actual_amount, reason)
+            return target.amount, target.status
+
+    @property
+    def diamonds_reserved(self) -> int:
+        with self._lock:
+            if self.ledger:
+                return sum(int(r.amount) for r in self.ledger.pending_records())
+            return sum(r.amount for r in self._spend_records if r.status == "pending")
+
+    @property
+    def has_pending_spend(self) -> bool:
+        with self._lock:
+            if self.ledger:
+                return bool(self.ledger.pending_records())
+            return any(r.status == "pending" for r in self._spend_records)
 
     @property
     def paid_revives_used(self) -> int:
@@ -347,16 +385,46 @@ class RuntimeSession:
             self._checkpoint()
             return item
 
+    def set_task_params(self, task_name: str, params: dict[str, Any]) -> None:
+        if not task_name or not isinstance(params, dict):
+            return
+        with self._lock:
+            bucket = self._task_params.setdefault(task_name, {})
+            bucket.update(params)
+
+    def consume_task_params(self, task_name: str) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._task_params.pop(task_name, {}))
+
     def add_note(self, text: str) -> None:
         with self._lock:
             self.notes.append(f"[{datetime.now().strftime('%H:%M:%S')}] {text}")
             self._checkpoint()
 
     def _checkpoint(self) -> None:
-        if self.checkpoint_path is not None:
-            temporary = self.checkpoint_path.with_suffix(".tmp")
+        if self.checkpoint_path is None:
+            return
+        temporary = self.checkpoint_path.with_name(
+            f"{self.checkpoint_path.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+        )
+        try:
             self.save_report(temporary)
-            temporary.replace(self.checkpoint_path)
+            for attempt in range(3):
+                try:
+                    temporary.replace(self.checkpoint_path)
+                    return
+                except OSError:
+                    if attempt == 2:
+                        break
+                    time.sleep(0.04)
+        except OSError:
+            pass
+        finally:
+            try:
+                if temporary.exists():
+                    temporary.unlink()
+            except OSError:
+                pass
 
     def build_summary_dict(self) -> dict[str, Any]:
         with self._lock:

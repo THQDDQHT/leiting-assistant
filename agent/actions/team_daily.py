@@ -17,13 +17,14 @@ from agent.actions.sweep_planner import (
 from agent.core.ocr_utils import parse_remaining_count
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
 
 
 def expedition_sweep_cost_ok(texts: list[str]) -> bool:
-    amounts = [int(m[1]) for t in texts if (m := re.search(r"[×xX]\s*(\d+)", t))]
+    amounts = [int(m[1].replace(",", "")) for t in texts if (m := re.search(r"[×xX]\s*(\d[\d,]*)", t))]
     return len(amounts) == 2 and amounts[0] == 5 and amounts[1] >= amounts[0]
 
 
@@ -71,18 +72,27 @@ def _dismiss_team_popups(context: Any, controller: Any, max_steps: int = 5) -> N
             controller.post_click(608, 274).wait()
             time.sleep(0.55)
             continue
-        if any(k in merged_body for k in ("钻石", "购买", "花费", "消费", "充值")):
+        if screen_has_spend_risk(body, image=img):
             if _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 260], wait_s=0.8):
                 continue
             break
         if _click_ocr(
             context,
             controller,
-            "^领\\s*取$|^确\\s*定$|^确\\s*认$|确定结算|^继\\s*续$|我知道了|知道了",
+            "^领\\s*取$|确定结算|^继\\s*续$|我知道了|知道了",
             [120, 620, 540, 620],
             wait_s=0.8,
         ):
             continue
+        conf_btns = _collect_ocr_boxes(context, img, "^确\\s*定$|^确\\s*认$", [120, 620, 540, 620])
+        if conf_btns:
+            all_btns = _collect_ocr_boxes(context, img, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+            if is_modal_safe_to_confirm(body, image=img, all_boxes=all_btns):
+                bx, by, bw, bh, _ = conf_btns[0]
+                controller.post_click(bx + bw // 2, by + bh // 2).wait()
+                time.sleep(0.8)
+                continue
+            break
         controller.post_screencap().wait()
         mid, _ = ocr_region_texts(context, controller.cached_image, [80, 220, 560, 480])
         if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "扫荡完成", "扫蒜完成", "力蒜完成", "CONGRATULATIONS")):
@@ -109,7 +119,7 @@ try:
             allow_boss_battle = bool(param.get("allow_boss_battle", True))
             boss_timeout_s = float(param.get("boss_battle_timeout_seconds", 180.0))
 
-            controller = context.tasker.controller
+            controller = get_controller(context)
             controller.post_screencap().wait()
             page_texts, _ = ocr_region_texts(context, controller.cached_image, [20, 200, 680, 920])
             merged_page = "".join(page_texts)
@@ -199,6 +209,9 @@ try:
                 _dismiss_team_popups(context, controller, max_steps=3)
                 controller.post_screencap().wait()
                 img = controller.cached_image
+                hdr_txts, _ = ocr_region_texts(context, img, [180, 180, 360, 90])
+                if "战队捐献" not in "".join(hdr_txts):
+                    break
                 cnt_texts, _ = ocr_region_texts(context, img, [55, 990, 280, 50])
                 before_rem = parse_remaining_count(" ".join(cnt_texts))
                 if before_rem is not None and before_rem <= 0:
@@ -211,11 +224,18 @@ try:
                 _dismiss_team_popups(context, controller, max_steps=4)
 
                 controller.post_screencap().wait()
-                after_texts, _ = ocr_region_texts(context, controller.cached_image, [55, 990, 280, 50])
+                after_img = controller.cached_image
+                after_texts, _ = ocr_region_texts(context, after_img, [55, 990, 280, 50])
                 after_rem = parse_remaining_count(" ".join(after_texts))
-                if before_rem is not None and after_rem is not None and after_rem >= before_rem:
+                if before_rem is not None and after_rem is not None:
+                    if after_rem >= before_rem:
+                        break
+                    coin_done += 1
+                elif not is_orange_button_active_bgr(after_img, [75, 895, 245, 78]):
+                    coin_done += 1
                     break
-                coin_done += 1
+                else:
+                    break
 
             for _ in range(diamond_donate_max):
                 if stop_requested():
@@ -443,7 +463,7 @@ try:
                     wait_combat_start_seconds=22.0,
                     poll_hz=5.0,
                     cfg=PilotConfig(),
-                    allow_40_revive=True,
+                    allow_40_revive=False,
                 )
                 _dismiss_team_popups(context, controller, max_steps=6)
                 if not outcome.started:

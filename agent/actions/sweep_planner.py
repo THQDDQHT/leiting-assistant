@@ -14,6 +14,7 @@ from agent.actions.warehouse_clean import _close_modal_until_gone, _run_exp_synt
 from agent.core.ocr_utils import parse_remaining_count, parse_ticket_count
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -81,13 +82,13 @@ def classify_boss_tier(header_text: str, remaining_text: str = "") -> str:
 
 
 def is_orange_button_active_bgr(image_bgr: Any, roi: Sequence[int]) -> bool:
-    """判断橙色/黄色扫荡按钮是否处于可点击亮色状态（区别于灰化禁用状态）。"""
+    """判断橙色/黄色扫荡按钮是否处于可点击亮色状态（区别于灰化禁用状态；无效图默认返回 False 保守拦截）。"""
     if not isinstance(image_bgr, np.ndarray) or image_bgr.ndim != 3:
-        return True
+        return False
     x, y, w, h = [int(v) for v in roi]
     crop = image_bgr[max(0, y) : y + h, max(0, x) : x + w]
     if crop.size == 0:
-        return True
+        return False
     b = crop[:, :, 0].astype(np.float32)
     r = crop[:, :, 2].astype(np.float32)
     # 亮橙/亮黄按钮 R 通道显著大于 B 通道；灰化禁用按钮 R≈G≈B
@@ -144,7 +145,7 @@ try:
             mode = str(param.get("mode", "hero_all_materials"))
             max_scroll_pages = int(param.get("max_scroll_pages", 10))
             claim_double = bool(param.get("claim_double", True))
-            controller = context.tasker.controller
+            controller = get_controller(context)
 
             if mode == "hero_all_materials":
                 self._run_dynamic_list_sweep(
@@ -156,16 +157,12 @@ try:
             elif mode == "event_stages":
                 stages = [str(s) for s in param.get("stages", ["陨石陷阱", "激光迷宫", "导弹猎场"])]
                 self._run_event_stages(context, controller, stages)
-            elif mode=="boss_targets":
+            elif mode == "boss_targets":
                 from agent.actions.boss_daily import configure_stations
-                return configure_stations(context,param.get("station_targets"))
-            elif mode in ("boss_mode", "boss_quote") and (
-                SESSION.run_id.startswith("daily_stamina_") or SESSION.config.diamond_budget >= 50
-            ):
+                return configure_stations(context, param.get("station_targets"))
+            elif mode in ("boss_mode", "boss_quote"):
                 from agent.actions.boss_daily import run_boss
-                return run_boss(context, param.get("station_targets"), resume=mode=="boss_quote")
-            elif mode == "boss_mode":
-                self._run_boss_sweep(context, controller)
+                return run_boss(context, param.get("station_targets"), resume=mode == "boss_quote")
             else:
                 SESSION.add_note(f"扫荡模式 {mode} 暂未配置自定义关卡映射")
             return True
@@ -218,7 +215,9 @@ try:
                     if not is_orange_button_active_bgr(image, [bx, by, max(bw, 90), max(bh, 45)]):
                         continue
                     if stop_requested():
-                        return
+                        reason = "收到停止指令"
+                        status = "stopped"
+                        break
                     row_roi = [55, max(260, by - 110), 400, 110]
                     names, _ = ocr_region_texts(context, image, row_roi)
                     row_stage = re.search(r"第\s*(\d+)\s*关", "".join(names))
@@ -397,300 +396,6 @@ try:
                 evidence_image=ev_img,
             )
 
-        def _run_boss_sweep(self, context: Any, controller: Any) -> None:
-            controller.post_screencap().wait()
-            image = controller.cached_image
-            ticket_texts, _ = ocr_region_texts(context, image, [585, 200, 130, 52])
-            tickets = parse_ticket_count(" ".join(ticket_texts))
-            if tickets is not None and tickets <= 0:
-                SESSION.add_note("BOSS 模式今日剩余门票为 0，已跳过")
-                prev = SESSION.task_results.get("sweep_events_and_boss")
-                prev_ev = int((prev.metrics if prev else {}).get("活动关卡扫荡", 0))
-                prev_msg = prev.message if (prev and prev.message) else ""
-                SESSION.update_task_evidence(
-                    "sweep_events_and_boss",
-                    metrics={"BOSS扫荡": 0},
-                    status="completed" if prev_ev > 0 else "skipped",
-                    message=(f"{prev_msg}｜" if prev_msg else "") + "BOSS门票已用尽(0张)",
-                )
-                return
-
-            total_sweeps = 0
-            swept_detail: list[str] = []
-
-            for station_name, ocr_pattern, fallback_xy in BOSS_STATIONS:
-                if stop_requested():
-                    break
-                # 在空间站总览页复核门票数（ROI 严格避开「每日凌晨0点重置」）
-                controller.post_screencap().wait()
-                map_img = controller.cached_image
-                t_texts, _ = ocr_region_texts(context, map_img, [585, 200, 130, 52])
-                cur_tickets = parse_ticket_count(" ".join(t_texts))
-                if cur_tickets is not None and cur_tickets <= 0:
-                    break
-
-                # 进入该空间站
-                hits = _collect_ocr_boxes(context, map_img, ocr_pattern, [20, 260, 680, 860])
-                if hits:
-                    hx, hy, hw, hh, _ = hits[0]
-                    controller.post_click(hx + hw // 2, hy + hh // 2).wait()
-                else:
-                    controller.post_click(fallback_xy[0], fallback_xy[1]).wait()
-                time.sleep(1.2)
-
-                station_sweeps = 0
-                seen_boss_headers: set[str] = set()
-                seen_high_tiers: set[str] = set()
-                # 默认从「简单」进入，向左切可环形直达最高档「噩梦」（每周1次）再到次高档「极难」（每日扫荡）；
-                # 若左切未翻页则自动改向右切兜底，严格跳过困难/普通/简单低档。
-                step_direction = "left"
-                last_hdr = ""
-                for boss_idx in range(6):
-                    if stop_requested():
-                        break
-                    if boss_idx > 0:
-                        arrow_x = 35 if step_direction == "left" else 685
-                        controller.post_click(arrow_x, 560).wait()
-                        time.sleep(0.95)
-
-                    controller.post_screencap().wait()
-                    peek_img = controller.cached_image
-                    hdr_texts, _ = ocr_region_texts(context, peek_img, [15, 180, 520, 85])
-                    wk_peek_texts, _ = ocr_region_texts(context, peek_img, [420, 885, 290, 80])
-                    hdr_merged = "".join(hdr_texts)
-                    wk_merged = " ".join(wk_peek_texts)
-
-                    if boss_idx > 0 and hdr_merged and hdr_merged == last_hdr:
-                        if step_direction == "left":
-                            step_direction = "right"
-                            controller.post_click(685, 560).wait()
-                            time.sleep(0.95)
-                            controller.post_screencap().wait()
-                            peek_img = controller.cached_image
-                            hdr_texts, _ = ocr_region_texts(context, peek_img, [15, 180, 520, 85])
-                            wk_peek_texts, _ = ocr_region_texts(context, peek_img, [420, 885, 290, 80])
-                            hdr_merged = "".join(hdr_texts)
-                            wk_merged = " ".join(wk_peek_texts)
-                        else:
-                            break
-                    last_hdr = hdr_merged
-
-                    if hdr_merged and hdr_merged in seen_boss_headers:
-                        if len(seen_high_tiers) >= 2 or boss_idx >= 4:
-                            break
-                        continue
-                    if hdr_merged:
-                        seen_boss_headers.add(hdr_merged)
-
-                    tier = classify_boss_tier(hdr_merged, wk_merged)
-                    if tier == "low":
-                        logger.info(
-                            "BOSS %s 当前档位 [%s] 非最高两档（噩梦/极难），跳过不耗门票",
-                            station_name,
-                            hdr_merged or "未知",
-                        )
-                        continue
-                    seen_high_tiers.add(tier)
-
-                    stalled_tries = 0
-                    for _ in range(5):
-                        if stop_requested():
-                            break
-                        pre_status = self._dismiss_sweep_result_overlay(
-                            context, controller, claim_double=False
-                        )
-                        if pre_status == "no_stamina":
-                            break
-
-                        controller.post_screencap().wait()
-                        detail_img = controller.cached_image
-                        dt_texts, _ = ocr_region_texts(context, detail_img, [585, 255, 130, 50])
-                        cur_tickets = parse_ticket_count(" ".join(dt_texts))
-                        # 严格防扣钻：必须明确识别到剩余免费门票 > 0 才允许扫荡，绝不在未知或 0 票时点扫荡！
-                        if cur_tickets is None or cur_tickets <= 0:
-                            break
-
-                        wk_texts, _ = ocr_region_texts(context, detail_img, [420, 885, 290, 80])
-                        weekly_rem = parse_remaining_count(" ".join(wk_texts))
-                        if weekly_rem is not None and weekly_rem <= 0:
-                            break
-
-                        sweep_roi = [155, 1145, 205, 85]
-                        sweep_hits = _collect_ocr_boxes(context, detail_img, "扫荡", sweep_roi)
-                        if not sweep_hits or not is_orange_button_active_bgr(detail_img, sweep_roi):
-                            break
-
-                        sx, sy, sw, sh, _ = sweep_hits[0]
-                        controller.post_click(sx + sw // 2, sy + sh // 2).wait()
-                        time.sleep(1.2)
-
-                        # 极难/困难/普通 BOSS 会弹出「扫荡-<BOSS名> / 扫荡 N 次 / 扫荡需要花费」多倍扫荡框：
-                        # 关键安全护栏：游戏会默认把 N 填满至今日挑战上限（如 6 次），若 N > 当前免费门票 cur_tickets，
-                        # 超出部分会自动扣钻石！必须先把次数减到 <= cur_tickets 才允许点「扫 荡」！
-                        controller.post_screencap().wait()
-                        modal_img = controller.cached_image
-                        modal_hdr, _ = ocr_region_texts(context, modal_img, [80, 230, 560, 670])
-                        modal_merged = "".join(modal_hdr)
-                        if any(k in modal_merged for k in ("扫荡需要花费", "扫荡-", "还可挑战")):
-                            safe_to_sweep = self._clamp_boss_modal_to_free_tickets(
-                                context, controller, max_free_tickets=cur_tickets
-                            )
-                            if not safe_to_sweep:
-                                SESSION.add_note(
-                                    f"BOSS 扫荡防扣钻拦截：未能确认扫荡次数 <= 免费门票({cur_tickets})，已取消"
-                                )
-                                break
-                            controller.post_screencap().wait()
-                            modal_img = controller.cached_image
-                            modal_btn = _collect_ocr_boxes(context, modal_img, "扫\\s*荡", [180, 885, 360, 120])
-                            if modal_btn:
-                                mx, my, mw, mh, _ = modal_btn[0]
-                                controller.post_click(mx + mw // 2, my + mh // 2).wait()
-                            else:
-                                controller.post_click(360, 945).wait()
-                            time.sleep(1.4)
-
-                        status = self._dismiss_sweep_result_overlay(
-                            context, controller, claim_double=False
-                        )
-                        if status == "backpack_full":
-                            continue
-                        if status == "no_stamina":
-                            break
-
-                        # 核对门票或剩余次数确实发生变化，防止死循环空点
-                        controller.post_screencap().wait()
-                        after_img = controller.cached_image
-                        after_t_texts, _ = ocr_region_texts(context, after_img, [585, 255, 130, 50])
-                        after_tickets = parse_ticket_count(" ".join(after_t_texts))
-                        after_wk_texts, _ = ocr_region_texts(context, after_img, [420, 885, 290, 80])
-                        after_weekly = parse_remaining_count(" ".join(after_wk_texts))
-
-                        progressed = (
-                            (cur_tickets is not None and after_tickets is not None and after_tickets < cur_tickets)
-                            or (weekly_rem is not None and after_weekly is not None and after_weekly < weekly_rem)
-                        )
-                        if progressed:
-                            station_sweeps += 1
-                            total_sweeps += 1
-                            stalled_tries = 0
-                        else:
-                            # 若点击扫荡后弹出了提示/选择弹窗（如右上角出现蓝 X 或取消按钮），安全关闭以免挡住返回
-                            cls_hit = context.run_recognition(
-                                "Popup_CloseX",
-                                after_img,
-                            )
-                            if cls_hit and getattr(cls_hit, "hit", False) and getattr(cls_hit, "box", None):
-                                cx, cy, cw, ch = cls_hit.box
-                                controller.post_click(cx + cw // 2, cy + ch // 2).wait()
-                                time.sleep(0.7)
-                            else:
-                                cancel_hits = _collect_ocr_boxes(context, after_img, "取\\s*消", [80, 640, 290, 180])
-                                if cancel_hits:
-                                    cx, cy, cw, ch, _ = cancel_hits[0]
-                                    controller.post_click(cx + cw // 2, cy + ch // 2).wait()
-                                    time.sleep(0.7)
-                            stalled_tries += 1
-                            if stalled_tries >= 2:
-                                break
-
-                    if cur_tickets is not None and cur_tickets <= 0:
-                        break
-                    if len(seen_high_tiers) >= 2:
-                        break
-
-                if station_sweeps > 0:
-                    swept_detail.append(f"{station_name[:3]}:{station_sweeps}次")
-
-                # 确保真正返回 BOSS 四站总览（看到「超限模式」按钮为止，先关任何残留弹窗蓝 X）
-                for _ in range(5):
-                    if stop_requested():
-                        break
-                    controller.post_screencap().wait()
-                    chk_img = controller.cached_image
-                    if _collect_ocr_boxes(context, chk_img, "超限模式", [160, 1130, 400, 120]):
-                        break
-                    cls_hit = context.run_recognition("Popup_CloseX", chk_img)
-                    if cls_hit and getattr(cls_hit, "hit", False) and getattr(cls_hit, "box", None):
-                        cx, cy, cw, ch = cls_hit.box
-                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
-                        time.sleep(0.7)
-                        continue
-                    cancel_hits = _collect_ocr_boxes(context, chk_img, "取\\s*消", [80, 640, 290, 180])
-                    if cancel_hits:
-                        cx, cy, cw, ch, _ = cancel_hits[0]
-                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
-                        time.sleep(0.7)
-                        continue
-                    back_hits = _collect_ocr_boxes(context, chk_img, "返\\s*回", [540, 1170, 180, 110])
-                    if back_hits:
-                        bx, by, bw, bh, _ = back_hits[0]
-                        controller.post_click(bx + bw // 2, by + bh // 2).wait()
-                    else:
-                        controller.post_click(630, 1225).wait()
-                    time.sleep(1.1)
-
-                if cur_tickets is not None and cur_tickets <= 0:
-                    break
-
-            boss_msg = (
-                f"BOSS扫荡 {total_sweeps} 次"
-                + (f"（{', '.join(swept_detail)}）" if swept_detail else "")
-            )
-            SESSION.add_note(f"BOSS 模式扫荡完成：{boss_msg}")
-            prev = SESSION.task_results.get("sweep_events_and_boss")
-            prev_ev = int((prev.metrics if prev else {}).get("活动关卡扫荡", 0))
-            prev_msg = prev.message if (prev and prev.message) else ""
-            SESSION.update_task_evidence(
-                "sweep_events_and_boss",
-                metrics={"BOSS扫荡": total_sweeps},
-                status="completed" if (prev_ev + total_sweeps) > 0 else "skipped",
-                message=(f"{prev_msg}｜" if prev_msg else "") + boss_msg,
-            )
-
-        @staticmethod
-        def _clamp_boss_modal_to_free_tickets(
-            context: Any,
-            controller: Any,
-            *,
-            max_free_tickets: int,
-        ) -> bool:
-            """在 BOSS 多倍扫荡弹窗中，确保选择的「扫荡 N 次」绝不超过免费门票数，避免溢出部分扣钻。"""
-            import re
-
-            for _ in range(12):
-                if stop_requested():
-                    break
-                controller.post_screencap().wait()
-                img = controller.cached_image
-                # 读取中间「扫荡 N 次」文字（实测 G3_boss_modal_720x1280.png: [240, 725, 240, 65]）
-                cnt_texts, _ = ocr_region_texts(context, img, [235, 720, 250, 75])
-                cnt_merged = "".join(cnt_texts)
-                m = re.search(r"(\d{1,2})\s*次", cnt_merged)
-                selected = int(m.group(1)) if m else None
-
-                # 读取下方成本栏「扫荡需要花费:...」（[80, 820, 560, 68]）
-                cost_texts, _ = ocr_region_texts(context, img, [80, 820, 560, 68])
-                cost_merged = "".join(cost_texts)
-                has_diamond_text = any(k in cost_merged for k in ("钻石", "购买"))
-
-                if selected is not None and 1 <= selected <= max_free_tickets and not has_diamond_text:
-                    return True
-
-                if selected is not None and selected > max_free_tickets:
-                    # 点击左侧蓝色减号 `-`（实测 G3_boss_modal_720x1280.png 位于 (226, 761)）
-                    controller.post_click(226, 761).wait()
-                    time.sleep(0.45)
-                    continue
-
-                # 无法读清次数或存在未知钻石成本 -> 安全关闭弹窗
-                break
-
-            # 关闭 BOSS 扫荡弹窗（右上角蓝 X 位于 (654, 270)）
-            controller.post_click(654, 270).wait()
-            time.sleep(0.7)
-            return False
-
         @staticmethod
         def _handle_backpack_full_if_present(context: Any, controller: Any) -> bool:
             controller.post_screencap().wait()
@@ -790,10 +495,10 @@ try:
                         time.sleep(1.1 if SESSION.config.vip_no_ads else 3.5)
                         continue
 
-                # 2) 处理常规弹窗确认按钮（先拦截任何含「钻石/购买/花费」的付费确认框，绝不误点确认扣钻！）
-                body_texts, _ = ocr_region_texts(context, image, [80, 340, 560, 360])
+                # 2) 处理常规弹窗确认按钮（先用文本 + 蓝钻图标双检拦截任何付费/出售/图标扣钻确认框！）
+                body_texts, _ = ocr_region_texts(context, image, [60, 320, 600, 420])
                 body_merged = "".join(body_texts)
-                if any(k in body_merged for k in ("钻石", "购买", "花费", "消费", "充值")):
+                if screen_has_spend_risk(body_texts, image=image):
                     cancel = _collect_ocr_boxes(context, image, "取\\s*消|放弃|关闭", [60, 545, 320, 355])
                     if cancel:
                         cx, cy, cw, ch, _ = cancel[0]
@@ -809,14 +514,31 @@ try:
                     SESSION.add_note(f"扫荡弹窗防扣钻拦截：已取消付费确认框（{body_merged[:24]}）")
                     return "ok"
 
-                confirm = _collect_ocr_boxes(
-                    context, image, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|知道了", [140, 660, 500, 480]
+                safe_btns = _collect_ocr_boxes(
+                    context, image, "^领\\s*取$|^继\\s*续$|知道了", [140, 660, 500, 480]
                 )
-                if confirm:
-                    cx, cy, cw, ch, _ = confirm[0]
+                if safe_btns:
+                    cx, cy, cw, ch, _ = safe_btns[0]
                     controller.post_click(cx + cw // 2, cy + ch // 2).wait()
                     time.sleep(0.8)
                     continue
+                confirm = _collect_ocr_boxes(context, image, "^确\\s*定$|^确\\s*认$", [140, 660, 500, 480])
+                if confirm:
+                    all_btns = _collect_ocr_boxes(
+                        context, image, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320]
+                    )
+                    if is_modal_safe_to_confirm(body_texts, image=image, all_boxes=all_btns):
+                        cx, cy, cw, ch, _ = confirm[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.8)
+                        continue
+                    cancel = _collect_ocr_boxes(context, image, "取\\s*消", [60, 620, 320, 320])
+                    if cancel:
+                        cx, cy, cw, ch, _ = cancel[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.8)
+                        return "ok"
+                    return "blocked"
 
                 # 3) 检测「扫荡完成 / CONGRATULATIONS / 增援特权 / 恭喜获得」全屏透明遮罩，点空白区彻底关掉
                 # 兼容 PP-OCRv5 把发光艺术字「扫荡完成」识别为「扫流完成 / 狂蒜完成 / 扫蔬菜成」等变体

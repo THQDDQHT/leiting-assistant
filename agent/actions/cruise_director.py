@@ -14,6 +14,7 @@ from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.sweep_planner import _collect_ocr_boxes
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -189,6 +190,7 @@ try:
 
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             param = json.loads(argv.custom_action_param or "{}") or {}
+            param.update(SESSION.consume_task_params("challenge_cruise"))
             max_nodes = max(1, int(param.get("max_nodes_per_run", 20)))
             strategy = str(param.get("strategy", "priority"))
             build_preset = str(param.get("build_preset", "hit_tank"))
@@ -198,7 +200,7 @@ try:
             poll_hz = float(param.get("poll_hz", 6.0))
             max_defeat_retries = max(0, int(param.get("max_defeat_retries", 1)))
 
-            controller = context.tasker.controller
+            controller = get_controller(context)
             blocked = ""
             nodes_cleared = 0
             equations_total = 0
@@ -207,16 +209,21 @@ try:
             defeat_retries_used = 0
             skull_sweep_step = 0
             before_targets_count: int | None = None
+            # 对称巡视序列：左 -> 回中 -> 右 -> 回中 -> 上 -> 回中 -> 下 -> 回中，防止镜头偏移丢失 BOSS
             pan_directions = (
-                (150, 620, 580, 620),  # 镜头左移（查左侧视野外红骷髅）
-                (580, 620, 150, 620),  # 镜头右移
-                (580, 620, 150, 620),  # 镜头继续右移回正/偏右
-                (360, 280, 360, 820),  # 镜头上移
-                (360, 820, 360, 280),  # 镜头下移
+                (150, 620, 580, 620),
+                (580, 620, 150, 620),
+                (580, 620, 150, 620),
+                (150, 620, 580, 620),
+                (360, 280, 360, 820),
+                (360, 820, 360, 280),
+                (360, 820, 360, 280),
+                (360, 280, 360, 820),
             )
 
             for _ in range(max_nodes * 5 + 14):
                 if stop_requested():
+                    blocked = "收到外部停止指令"
                     break
                 if nodes_cleared >= max_nodes:
                     break
@@ -275,7 +282,7 @@ try:
                     equations_total += outcome.equations_picked
                     pan_attempts = 0
 
-                    if not outcome.started or outcome.result not in ("victory", "settled"):
+                    if not outcome.started or outcome.result not in ("victory", "settled", "returned_lobby"):
                         if outcome.result == "defeat":
                             if defeat_retries_used < max_defeat_retries and not stop_requested():
                                 defeat_retries_used += 1
@@ -315,11 +322,21 @@ try:
                     skull_sweep_step = 0
                     continue
 
-                # 4) 清理挡路奖励/确认弹窗（含无按钮的「恭喜获得」空白处关闭浮层）
+                # 4) 清理挡路奖励/确认弹窗（先拦截付费/扣钻弹窗，避免盲点确认）
+                body_p, _ = ocr_region_texts(context, image, [60, 320, 600, 360])
+                if screen_has_spend_risk(body_p, image=image):
+                    cancel_p = _collect_ocr_boxes(context, image, "取\\s*消", [60, 620, 320, 260])
+                    if cancel_p:
+                        cx, cy, cw, ch, _ = cancel_p[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.9)
+                        continue
+                    blocked = "巡航界面检测到付费弹窗，已安全中止"
+                    break
                 pop = _collect_ocr_boxes(
                     context,
                     image,
-                    "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
+                    "^领\\s*取$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
                     [100, 660, 560, 520],
                 )
                 if pop:
@@ -327,6 +344,14 @@ try:
                     controller.post_click(px + pw // 2, py + ph // 2).wait()
                     time.sleep(0.9)
                     continue
+                conf_p = _collect_ocr_boxes(context, image, "^确\\s*定$|^确\\s*认$", [100, 660, 560, 520])
+                if conf_p:
+                    all_btns_p = _collect_ocr_boxes(context, image, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+                    if is_modal_safe_to_confirm(body_p, image=image, all_boxes=all_btns_p):
+                        px, py, pw, ph, _ = conf_p[0]
+                        controller.post_click(px + pw // 2, py + ph // 2).wait()
+                        time.sleep(0.9)
+                        continue
                 mid_txts, _ = ocr_region_texts(context, image, [120, 180, 480, 360])
                 if any(k in "".join(mid_txts) for k in ("恭喜获得", "获得奖励", "CONGRATULATIONS")):
                     controller.post_click(360, 1080).wait()
@@ -338,6 +363,7 @@ try:
                 bot_texts, _ = ocr_region_texts(context, image, [0, 1020, 620, 180])
                 map_text = "".join(top_texts) + "".join(bot_texts)
                 if not any(k in map_text for k in ("本期巡航", "巡航战力", "方程重置", "作战代理")):
+                    blocked = "巡航星图或跃迁入口丢失"
                     SESSION.add_note("巡航调度器未检测到巡航星图或跃迁入口，安全退出")
                     break
 
@@ -370,7 +396,7 @@ try:
                     continue
 
                 before_targets_count = len(targets)
-                target = chosen_list[0]
+                target = chosen_list[pan_attempts % len(chosen_list)]
                 logger.info("巡航选中目标：%s @ (%d, %d)", target.kind, target.x, target.y)
                 controller.post_click(target.x, target.y).wait()
                 time.sleep(1.5)
@@ -380,6 +406,7 @@ try:
                     controller.post_click(target.x, max(260, target.y - 70)).wait()
                     time.sleep(1.5)
                     if pan_attempts >= 7:
+                        blocked = "巡航星图节点连续点击未能打开详情"
                         SESSION.add_note("巡航星图节点连续点击未能打开详情，安全停止")
                         break
 
@@ -421,10 +448,19 @@ try:
                     clean_map_streak = 0
                     time.sleep(1.0)
                     continue
+                body_q, _ = ocr_region_texts(context, img, [60, 320, 600, 360])
+                if screen_has_spend_risk(body_q, image=img):
+                    cancel_q = _collect_ocr_boxes(context, img, "取\\s*消", [60, 620, 320, 260])
+                    if cancel_q:
+                        cx, cy, cw, ch, _ = cancel_q[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.9)
+                        continue
+                    break
                 pop = _collect_ocr_boxes(
                     context,
                     img,
-                    "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
+                    "^领\\s*取$|^继\\s*续$|领取奖励|知道了|点击屏幕继续|点击继续",
                     [100, 660, 560, 520],
                 )
                 if pop:
@@ -433,6 +469,15 @@ try:
                     clean_map_streak = 0
                     time.sleep(0.9)
                     continue
+                conf_q = _collect_ocr_boxes(context, img, "^确\\s*定$|^确\\s*认$", [100, 660, 560, 520])
+                if conf_q:
+                    all_btns_q = _collect_ocr_boxes(context, img, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+                    if is_modal_safe_to_confirm(body_q, image=img, all_boxes=all_btns_q):
+                        x, y, w, h, _ = conf_q[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        clean_map_streak = 0
+                        time.sleep(0.9)
+                        continue
                 mid_txts, _ = ocr_region_texts(context, img, [120, 180, 480, 360])
                 if any(k in "".join(mid_txts) for k in ("恭喜获得", "获得奖励", "CONGRATULATIONS")):
                     controller.post_click(360, 1080).wait()

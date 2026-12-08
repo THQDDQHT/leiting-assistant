@@ -83,9 +83,6 @@ def read_top_resources(context: Any, image: Any) -> ResourceSnapshot:
                     break
         if stamina is None:
             stamina, cap = parse_stamina_text(" ".join(st_texts))
-        if stamina is None:
-            return ResourceSnapshot()
-
         gold_texts, _ = ocr_region_texts(context, image, TOP_GOLD_ROI)
         gold_nums = extract_integers("".join(gold_texts))
         gold = gold_nums[0] if gold_nums else None

@@ -214,15 +214,15 @@ def main():
     parser.add_argument(
         "--schema-dir",
         type=str,
-        default="tools/schema",
-        help="Directory containing schema files (default: tools/schema)",
+        default="deps/tools",
+        help="Directory containing schema files (default: deps/tools)",
     )
     parser.add_argument(
         "--resource-dirs",
         type=str,
         nargs="+",
-        default=["assets/resource"],
-        help="Directories containing resource files to validate (default: assets/resource)",
+        default=["assets/resource/pipeline"],
+        help="Directories containing pipeline JSON files to validate (default: assets/resource/pipeline)",
     )
     parser.add_argument(
         "--exclude-dirs",
@@ -302,13 +302,13 @@ def main():
             continue
 
         for file_path in resource_path.rglob("*.json"):
-            if is_excluded(file_path):
+            if file_path.name.startswith(".") or is_excluded(file_path):
                 continue
             if not validate_file(file_path, pipeline_validator):
                 all_valid = False
 
         for file_path in resource_path.rglob("*.jsonc"):
-            if is_excluded(file_path):
+            if file_path.name.startswith(".") or is_excluded(file_path):
                 continue
             if not validate_file(file_path, pipeline_validator):
                 all_valid = False

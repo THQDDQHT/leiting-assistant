@@ -34,25 +34,12 @@ from agent.combat.auto_labeler import (
     write_yolo_data_yaml,
 )
 from agent.combat.types import COMBAT_CLASSES
-
-# 顶部玩家血条像素检测（避免导入 combat_hud_reco 触发 MaaAgentServer 加载）
-PLAYER_HP_ROI = (115, 30, 405, 32)
+from agent.core.combat_hud import read_combat_hud_metrics_bgr
 
 
 def _is_player_hp_bar_visible(frame_bgr: object) -> bool:
-    import numpy as np
-
-    if not isinstance(frame_bgr, np.ndarray) or frame_bgr.ndim != 3:
-        return False
-    hx, hy, hw, hh = PLAYER_HP_ROI
-    crop = frame_bgr[hy : hy + hh, hx : hx + hw]
-    if crop.size == 0:
-        return False
-    b = crop[:, :, 0].astype(np.float32)
-    g = crop[:, :, 1].astype(np.float32)
-    r = crop[:, :, 2].astype(np.float32)
-    hp_px = ((r > 170) | (g > 150)) & ((np.maximum(r, g) - b) > 55)
-    return (float(np.count_nonzero(hp_px)) / float(hp_px.size)) >= 0.12
+    hp_ok, _, _ = read_combat_hud_metrics_bgr(frame_bgr)  # type: ignore[arg-type]
+    return hp_ok
 
 
 def record_live_combat_frames(
@@ -129,7 +116,14 @@ def build_auto_labeled_dataset(
     preview_saved = 0
 
     skipped_sprint = 0
+    last_clip_prefix = ""
     for idx, fpath in enumerate(frames):
+        clip_prefix = "_".join(fpath.stem.split("_")[:-1]) or fpath.stem
+        if clip_prefix != last_clip_prefix:
+            labeler.reset()
+            prev_bgr = None
+            last_clip_prefix = clip_prefix
+
         bgr = cv2.imread(str(fpath))
         if bgr is None:
             continue
@@ -138,7 +132,7 @@ def build_auto_labeled_dataset(
 
         if is_sprint_animation_frame(bgr):
             skipped_sprint += 1
-            prev_bgr = bgr
+            prev_bgr = None
             continue
 
         dets = labeler.detect_frame(bgr, prev_bgr=prev_bgr)
@@ -153,11 +147,12 @@ def build_auto_labeled_dataset(
             cv2.imwrite(str(dataset_dir / "preview" / f"preview_{idx:04d}.jpg"), vis, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
             preview_saved += 1
 
-    rng = random.Random(42)
-    indices = list(range(len(records)))
-    rng.shuffle(indices)
-    val_n = max(1, int(len(indices) * val_ratio)) if len(indices) >= 6 else 1
-    val_set = set(indices[:val_n])
+    if len(records) < 2:
+        raise ValueError(f"有效战斗帧过少（{len(records)} 帧），无法构建训练/验证集")
+
+    # 按时间尾部连续切片划分验证集，彻底消除 10 FPS 相邻帧随机切分导致的数据泄露
+    val_n = max(1, int(len(records) * val_ratio)) if len(records) >= 6 else 1
+    val_set = set(range(len(records) - val_n, len(records)))
 
     train_n = 0
     for idx, (fpath, lines, _cnt) in enumerate(records):

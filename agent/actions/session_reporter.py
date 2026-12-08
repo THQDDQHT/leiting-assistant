@@ -17,6 +17,7 @@ from agent.core.audit_logger import (
 )
 from agent.core.notifier import send_webhook_notification
 from agent.core.runtime_state import SESSION
+from agent.core.ui_guards import get_controller
 
 logger = logging.getLogger(__name__)
 
@@ -77,11 +78,13 @@ try:
             param = json.loads(argv.custom_action_param or "{}") or {}
             vip_no_ads = param.get("vip_no_ads")
             diamond_budget = param.get("diamond_budget")
+            diamond_budget_cap = param.get("diamond_budget_cap")
             webhook_url = param.get("webhook_url")
             combat_mode = param.get("combat_mode")
             cfg = SESSION.update_config(
                 vip_no_ads=vip_no_ads,
                 diamond_budget=diamond_budget,
+                diamond_budget_cap=diamond_budget_cap,
                 webhook_url=webhook_url,
                 combat_mode=combat_mode,
             )
@@ -94,6 +97,18 @@ try:
             )
             return True
 
+    @AgentServer.custom_action("LtTaskParamAction")
+    class LtTaskParamAction(CustomAction):
+        """将单个 MFAAvalonia 任务选项的参数安全合并到对应任务的参数缓冲区，避免多选项 pipeline_override 相互覆盖。"""
+
+        def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+            param = json.loads(argv.custom_action_param or "{}") or {}
+            task_key = str(param.get("task", "")).strip()
+            extra = {k: v for k, v in param.items() if k != "task"}
+            if task_key and extra:
+                SESSION.set_task_params(task_key, extra)
+            return True
+
     @AgentServer.custom_action("LtLoginQrAlertAction")
     class LtLoginQrAlertAction(CustomAction):
         """检测到需要重新扫码登录时，保存二维码截图并通过 Webhook 发送提醒。"""
@@ -104,7 +119,7 @@ try:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             saved_path: Path | None = None
 
-            controller = getattr(getattr(context, "tasker", None), "controller", None)
+            controller = get_controller(context) if getattr(context, "tasker", None) is not None else None
             if controller is not None:
                 job = controller.post_screencap()
                 job.wait()
@@ -136,7 +151,7 @@ try:
             label = str(param.get("label", ""))
             message = str(param.get("message", ""))
 
-            controller = getattr(getattr(context, "tasker", None), "controller", None)
+            controller = get_controller(context) if getattr(context, "tasker", None) is not None else None
 
             if event == "task_started":
                 image = None
@@ -278,5 +293,6 @@ try:
 
 except ImportError:  # pragma: no cover
     LtSessionInitAction = None  # type: ignore[assignment]
+    LtTaskParamAction = None  # type: ignore[assignment]
     LtLoginQrAlertAction = None  # type: ignore[assignment]
     LtSessionReportAction = None  # type: ignore[assignment]

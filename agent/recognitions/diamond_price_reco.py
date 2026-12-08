@@ -60,12 +60,20 @@ def keyword_matched_min_confidence(
         if kw_scores:
             matched_scores.append(max(kw_scores))
         else:
-            # 词条跨框拼接时回退为高置信度文字框最低值
+            # 词条跨框拼接时仅取实际参与该词条字符的文字框最低置信度，绝不忽略低置信度拆框
             merged = "".join(t for t, _ in items)
             if kw not in merged:
                 return 0.0
-            valid = [s for _, s in items if s >= 0.75]
-            matched_scores.append(min(valid) if valid else min(s for _, s in items))
+            start_idx = merged.find(kw)
+            end_idx = start_idx + len(kw)
+            cursor = 0
+            span_scores: list[float] = []
+            for t, s in items:
+                nxt = cursor + len(t)
+                if nxt > start_idx and cursor < end_idx:
+                    span_scores.append(s)
+                cursor = nxt
+            matched_scores.append(min(span_scores) if span_scores else min(s for _, s in items))
     return min(matched_scores) if matched_scores else 0.0
 
 

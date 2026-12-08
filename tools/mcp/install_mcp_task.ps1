@@ -3,19 +3,30 @@
 # 跑在 Session 1 可让 MuMu 12 nemu_ipc 显存直读跑满 60~70 FPS 彩色画面！
 $TaskName = 'LeitingAssistantMcp'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$RootRegex = [Regex]::Escape($Root)
 $WScript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 $Launcher = Join-Path $PSScriptRoot 'launch_mcp.vbs'
 $LogFile = Join-Path $Root 'runtime\mcp_server.log'
 $Port = if ($env:LEITING_MCP_PORT) { $env:LEITING_MCP_PORT } else { '8771' }
+if ($Port -notmatch '^\d+$' -or [int]$Port -lt 1 -or [int]$Port -gt 65535) {
+    throw "非法的 LEITING_MCP_PORT: $Port"
+}
 
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'runtime') | Out-Null
 
-# 先清理旧任务与残留进程，避免旧进程占用端口
+# 先清理旧任务与残留进程树（含 venv 子进程与孤儿 agent/main.py），避免旧进程占用端口或控制器
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -match 'run_mcp_server\.py|launch_mcp\.vbs' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 600
+    Where-Object {
+        $_.CommandLine -and (
+            $_.CommandLine -match 'run_mcp_server\.py|launch_mcp\.vbs' -or
+            ($_.CommandLine -match $RootRegex -and $_.CommandLine -match 'agent[\\/]main\.py')
+        )
+    } |
+    ForEach-Object {
+        if (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) { Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$($_.ProcessId)", "/T", "/F") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue }
+    }
+Start-Sleep -Milliseconds 800
 
 $Action = New-ScheduledTaskAction -Execute $WScript `
     -Argument "//B //Nologo `"$Launcher`" --transport streamable-http --host 127.0.0.1 --port $Port --log-file `"$LogFile`"" `

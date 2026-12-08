@@ -12,6 +12,7 @@ from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.sweep_planner import _collect_ocr_boxes
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller
 from agent.recognitions.diamond_price_reco import ocr_region_items, ocr_region_texts
 
 TITLE_ROI = [275, 165, 170, 61]
@@ -61,8 +62,8 @@ try:
     @AgentServer.custom_action("LtVerifyFreeDraw")
     class LtVerifyFreeDraw(CustomAction):
         def run(self, context, argv):
-            kind = json.loads(argv.custom_action_param)["kind"]
-            controller = context.tasker.controller
+            kind = str((json.loads(argv.custom_action_param or "{}") or {}).get("kind", "免费宝箱"))
+            controller = get_controller(context)
             controller.post_screencap().wait()
             if kind=="宝箱冷却":
                 for roi in ([12,1015,342,86],[367,1015,342,86]):
@@ -101,8 +102,11 @@ try:
                         words, _ = ocr_region_texts(context, img, roi)
                         if re.search(r"距离下次免费.*\d+[:：]\d{2}[:：]\d{2}", "".join(words).replace(" ", "")):
                             cooldowns += 1
-                    if cooldowns >= 1:
-                        SESSION.update_task_evidence("daily_treasure_hunt", metrics={kind: "已免费加速（冷却中）"})
+                    if cooldowns >= 2:
+                        SESSION.update_task_evidence("daily_treasure_hunt", metrics={kind: "两档均在免费冷却中"})
+                        return True
+                    if cooldowns == 1:
+                        SESSION.update_task_evidence("daily_treasure_hunt", metrics={kind: "已免费加速（部分冷却中）"})
                         return True
             SESSION.update_task_evidence("daily_treasure_hunt", status="incomplete", metrics={kind: "点击后待核实"})
             return True
@@ -110,7 +114,7 @@ try:
     @AgentServer.custom_action("LtTreasureStarAction")
     class LtTreasureStarAction(CustomAction):
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-            controller = context.tasker.controller
+            controller = get_controller(context)
             before, badge = self._read_exchange(context, controller)
             if before is None:
                 self._record(controller, "兑换页标题或星辉余额未确认", incomplete=True)

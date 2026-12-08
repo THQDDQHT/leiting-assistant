@@ -30,7 +30,11 @@ def test_auto_equip_removed_and_user_growth_preserved():
     assert p05["Endless_RunDirector"]["custom_action_param"]["equip_preset_mode"] == "off"
 
     iface = json.loads((ROOT / "assets/interface.json").read_text(encoding="utf-8"))
-    assert iface["option"]["opt_endless_equip_preset"]["default_case"] == "off"
+    assert "opt_endless_equip_preset" not in iface["option"]
+    from agent.actions import endless_director
+
+    assert not hasattr(endless_director, "PRESET_EQUIP_SLOTS")
+    assert not hasattr(endless_director, "parse_overclock_bonus_pct")
 
 
 def test_quick_evolution_purple_output_supports_multi_card_layout_and_exp_parse():

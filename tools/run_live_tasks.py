@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -35,7 +36,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 def resolve_device(adb_arg: str | None, address_arg: str | None) -> tuple[str, str]:
     if adb_arg and address_arg:
         # 确保 ADB 已连接本地 MuMu 端口
-        subprocess.run([adb_arg, "connect", address_arg], capture_output=True, check=False)
+        subprocess.run([adb_arg, "connect", address_arg], capture_output=True, timeout=10, check=False)
         return adb_arg, address_arg
 
     devices = Toolkit.find_adb_devices()
@@ -56,15 +57,18 @@ def main() -> int:
         default="Task_ShopAndInterstellar,Task_StaminaAndFriends,Task_TreasureHunt,Task_WarehouseMaintain,Task_MailAndDailyRewards,Task_SessionReport",
         help="逗号分隔的 Pipeline 入口节点名列表",
     )
-    parser.add_argument("--diamond-budget", type=int, default=5000, help="本次运行钻石支出上限")
+    parser.add_argument("--diamond-budget", type=int, default=0, help="本次运行钻石支出上限（默认 0 零消耗，需显式开启）")
     parser.add_argument("--vip-no-ads", action="store_true", default=True, help="VIP 免广告模式")
     parser.add_argument("--no-vip-no-ads", dest="vip_no_ads", action="store_false")
     parser.add_argument("--webhook-url", default="", help="可选 Webhook 推送地址")
-    parser.add_argument("--max-stamina-buys", type=int, default=20, help="最多购买体力次数（0 表示不买）")
+    parser.add_argument("--max-stamina-buys", type=int, default=0, help="最多购买体力次数（默认 0 不买）")
     parser.add_argument("--override-json", default="", help="额外合并的 pipeline_override JSON 字符串")
     args = parser.parse_args()
 
-    Toolkit.init_option(str(PROJECT_ROOT))
+    if hasattr(Toolkit, "set_log_dir"):
+        Toolkit.set_log_dir(str(PROJECT_ROOT / "debug"))
+    else:
+        Toolkit.init_option(str(PROJECT_ROOT))
     adb_path, address = resolve_device(args.adb, args.address)
 
     resource = Resource()
@@ -130,7 +134,17 @@ def main() -> int:
             extra = json.loads(args.override_json)
             for k, v in extra.items():
                 if k in global_override and isinstance(global_override[k], dict) and isinstance(v, dict):
-                    global_override[k].update(v)
+                    merged_node = dict(global_override[k])
+                    for sub_k, sub_v in v.items():
+                        if (
+                            sub_k == "custom_action_param"
+                            and isinstance(merged_node.get(sub_k), dict)
+                            and isinstance(sub_v, dict)
+                        ):
+                            merged_node[sub_k] = {**merged_node[sub_k], **sub_v}
+                        else:
+                            merged_node[sub_k] = sub_v
+                    global_override[k] = merged_node
                 else:
                     global_override[k] = v
 
@@ -157,7 +171,15 @@ def main() -> int:
             client.disconnect()
         except Exception:
             pass
-        agent_proc.terminate()
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(agent_proc.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        else:
+            agent_proc.terminate()
         try:
             agent_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

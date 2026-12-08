@@ -13,6 +13,7 @@ from agent.core.combat_hud import battle_badge_visible_bgr, has_defeat_message
 from agent.core.revive import REVIVE_PRICES, REVIVE_ROI, ReviveScreen, handle_revive
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, screen_has_spend_risk
 from agent.mcp_observer import ocr_boxes
 from agent.recognitions.combat_hud_reco import (
     DEFAULT_BOSS_BAR_ROI,
@@ -285,11 +286,15 @@ def handle_revive_popup_with_context(
     allow_40_revive: bool = False,
     paid_revives_used: int = 0,
     allowed_revive_costs: Sequence[int] = REVIVE_PRICES,
+    stopped: Any = None,
 ) -> ReviveOutcomeKind:
-    def read(frame: Any) -> ReviveScreen:
+    stop_fn = stopped if stopped is not None else stop_requested
+
+    def read(frame: Any, *, wide: bool = False) -> ReviveScreen:
+        roi = [60, 180, 600, 960] if wide else REVIVE_ROI
         recognition = context.run_recognition(
             "Helper_OcrRegion", frame,
-            pipeline_override={"Helper_OcrRegion": {"recognition": "OCR", "roi": REVIVE_ROI}},
+            pipeline_override={"Helper_OcrRegion": {"recognition": "OCR", "roi": roi}},
         )
         x, y, width, height = DEFAULT_PLAYER_HP_ROI
         hud = battle_badge_visible_bgr(frame) and detect_player_hp_bar_present_bgr(
@@ -299,11 +304,11 @@ def handle_revive_popup_with_context(
 
     def capture() -> ReviveScreen:
         ctrl.post_screencap().wait()
-        return read(ctrl.cached_image)
+        return read(ctrl.cached_image, wide=True)
 
     result = handle_revive(
-        SESSION, read(image), capture, lambda point: bool(ctrl.post_click(*point).wait().succeeded),
-        action_kind=f"{mode}_revive", stopped=stop_requested,
+        SESSION, read(image, wide=False), capture, lambda point: bool(ctrl.post_click(*point).wait().succeeded),
+        action_kind=f"{mode}_revive", stopped=stop_fn,
         allow_free=allow_free_revive, allow_paid=allow_40_revive,
         allowed_prices=allowed_revive_costs, paid_revives_used=paid_revives_used,
     )
@@ -319,9 +324,11 @@ def _detect_and_handle_settlement(
     *,
     combat_started: bool,
     player_hp_bar_visible: bool = False,
+    stopped: Any = None,
 ) -> BattleResultKind | None:
+    stop_fn = stopped if stopped is not None else stop_requested
     # 未确认进入战斗前，禁止用宽松词条（「成功/通关」等）误把超限关卡页的「挑战成功」徽章当结算！
-    if not combat_started or stop_requested():
+    if not combat_started or stop_fn():
         return None
     # 战斗血条仍然清晰可见时，严禁把满屏弹幕/特效噪点误识成「失败/胜利/继续」提前中断活着的战斗！
     if player_hp_bar_visible:
@@ -329,13 +336,17 @@ def _detect_and_handle_settlement(
 
     banner_texts, _ = ocr_region_texts(context, image, [80, 180, 560, 490])
     banner = "".join(banner_texts)
+    # 严禁在复活窗或付费/扣钻弹窗上误触发结算确认按钮
+    if any(k in banner for k in ("复活机会", "免费复活", "本关特性")) or screen_has_spend_risk(banner_texts, image=image):
+        return None
+
     result_kind: BattleResultKind | None = None
     is_void_coop_settle = any(k in banner for k in ("挑战获得奖励", "伤害统计"))
-    if is_void_coop_settle or any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "作恶成功", "VICTORY")):
-        result_kind = "victory"
-    elif has_defeat_message(banner):
+    if has_defeat_message(banner):
         result_kind = "defeat"
-    elif any(k in banner for k in ("本次得分", "战斗结算", "竞赛结果", "挑战用时", "挑战结束")):
+    elif is_void_coop_settle or any(k in banner for k in ("战斗胜利", "挑战成功", "挑战完成", "作恶成功", "VICTORY")):
+        result_kind = "victory"
+    elif any(k in banner for k in ("本次得分", "战斗结算", "竞赛结果", "挑战用时", "挑战结束", "恭喜获得", "获得奖励")):
         result_kind = "settled"
 
     btn_detail = None
@@ -353,28 +364,36 @@ def _detect_and_handle_settlement(
             },
         )
 
-    # 战斗已经开始且顶部血条消失后，检查底部结算按钮（注意排除大厅右下角 x>520 的「返回」按钮及左侧「放弃本局」）
+    # 战斗已经开始且顶部血条消失后，检查底部结算按钮；未命明确结算标题时仅放行专有结算按钮，严禁盲点裸「确认/确定/领取」
     if not (btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None)):
+        expected_btn = (
+            "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回队伍|退出队伍|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意|点击空白"
+            if result_kind is not None
+            else "确定结算|返回队伍|退出队伍|返回大厅|返回竞技场|点击屏幕继续|点击继续"
+        )
         btn_detail = context.run_recognition(
             "Helper_OcrRegion",
             image,
             pipeline_override={
                 "Helper_OcrRegion": {
                     "recognition": "OCR",
-                    "expected": "^继\\s*续$|^确\\s*定$|^确\\s*认$|确定结算|领取奖励|^领\\s*取$|返回队伍|退出队伍|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意|点击空白",
+                    "expected": expected_btn,
                     "roi": [80, 660, 580, 560],
                 }
             },
         )
     if not (btn_detail and getattr(btn_detail, "hit", False) and getattr(btn_detail, "box", None)):
         return None
-    lower_text = "".join(getattr(item, "text", "") for item in (getattr(btn_detail, "all_results", None) or ()))
+    lower_items = [str(getattr(item, "text", "") or "") for item in (getattr(btn_detail, "all_results", None) or ())]
+    lower_text = "".join(lower_items)
+    if any(k in lower_text for k in ("复活机会", "免费复活")) or screen_has_spend_risk(lower_items, image=image):
+        return None
     if has_defeat_message(lower_text):
         result_kind = "defeat"
     x, y, w, h = btn_detail.box
     controller.post_click(x + w // 2, y + h // 2).wait()
     for _ in range(4):
-        if stop_requested():
+        if stop_fn():
             return "cancelled"
         time.sleep(.45)
         controller.post_screencap().wait()
@@ -386,12 +405,16 @@ def _detect_and_handle_settlement(
         buttons, _ = ocr_region_texts(context, frame, [max(0, x-12), max(0, y-10), w+24, h+20])
         still_button = any(
             re.fullmatch(
-                r"继续|确定|确认|确定结算|领取奖励|领取|返回队伍|退出队伍|返回大厅|点击屏幕继续|点击继续",
+                r"继续|确定|确认|确定结算|领取奖励|领取|返回队伍|退出队伍|返回大厅|返回竞技场|点击屏幕继续|点击继续|点击任意.*|点击空白.*",
                 t.replace(" ", ""),
             )
             for t in buttons
         )
-        if after and not still_button and not any(k in after_merged for k in ("本次得分", "战斗结算", "竞赛结果", "伤害统计")):
+        still_banner = any(
+            k in after_merged
+            for k in ("本次得分", "战斗结算", "竞赛结果", "伤害统计", "战斗胜利", "挑战失败", "作恶成功", "挑战获得奖励")
+        )
+        if not still_button and not still_banner:
             return result_kind or "settled"
     SESSION.add_note("战后按钮已点击，仍待确认离开结算页")
 
@@ -441,7 +464,21 @@ def run_single_battle(
         should_use_yolo = resolved_model.exists()
     free_revive_eff = bool(SESSION.config.vip_no_ads) if allow_free_revive is None else bool(allow_free_revive)
     if should_use_yolo:
+        from dataclasses import replace
+        from agent.combat.dodge_planner import DodgeConfig
         from agent.combat.yolo_pilot import run_yolo_battle
+
+        eff_dodge_cfg = dodge_config if dodge_config is not None else DodgeConfig()
+        if cfg is not None:
+            eff_dodge_cfg = replace(
+                eff_dodge_cfg,
+                shield_enabled=bool(cfg.shield_enabled),
+                bomb_enabled=bool(cfg.bomb_enabled),
+                max_bombs_per_life=0 if not cfg.bomb_enabled else int(cfg.max_bombs_per_life),
+                shield_cooldown_s=float(cfg.shield_retry_seconds),
+                bomb_cooldown_s=float(cfg.bomb_min_interval_seconds),
+                low_hp_bomb_threshold=float(cfg.low_hp_bomb_threshold),
+            )
 
         tel = run_yolo_battle(
             context,
@@ -458,7 +495,7 @@ def run_single_battle(
             equation_strategy=equation_strategy,
             equation_preset=equation_preset,
             custom_equation_handler=custom_equation_handler,
-            dodge_config=dodge_config,
+            dodge_config=eff_dodge_cfg,
         )
         res_map: dict[str, BattleResultKind] = {
             "victory": "victory",
@@ -471,7 +508,7 @@ def run_single_battle(
             "awaiting_confirmation": "awaiting_confirmation",
         }
         return BattleOutcome(
-            started=tel.result not in ("never_started", "cancelled"),
+            started=bool(tel.started) or tel.result in ("victory", "defeat", "settled", "returned_lobby"),
             result=res_map.get(tel.result, "awaiting_confirmation"),
             elapsed_seconds=tel.elapsed_seconds,
             paid_revives_used=tel.paid_revives_used,
@@ -480,7 +517,7 @@ def run_single_battle(
         )
     pilot_cfg = cfg or PilotConfig()
     engine = CombatDecisionEngine(config=pilot_cfg)
-    ctrl = controller if controller is not None else context.tasker.controller
+    ctrl = get_controller(context, controller)
 
     start_ts = time.monotonic()
     combat_started = False
@@ -511,7 +548,7 @@ def run_single_battle(
             hx, hy, hw, hh = DEFAULT_PLAYER_HP_ROI
             hp_crop = image[hy : hy + hh, hx : hx + hw]
             hp_bar_visible = battle_badge_visible_bgr(image) and detect_player_hp_bar_present_bgr(hp_crop)
-            hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
+            hp_ratio = estimate_player_hp_ratio_bgr(hp_crop) if hp_bar_visible else 1.0
             bx, by, bw, bh = DEFAULT_BOSS_BAR_ROI
             boss_active = detect_boss_bar_bgr(image[by : by + bh, bx : bx + bw])
 
@@ -658,9 +695,11 @@ def run_single_battle(
                 cmd = engine.next_command(loop_ts, boss_active=boss_active, hp_ratio=hp_ratio)
                 dispatch_pilot_command(ctrl, cmd)
             elif non_combat_streak % 8 == 0:
-                # 长时间脱离战斗画面但无按钮文字 -> 轻点底部空白推进结算动画
-                ctrl.post_click(360, 1120).wait()
-                time.sleep(0.7)
+                # 长时间脱离战斗画面但无按钮文字 -> 确认无扣钻风险后轻点底部空白推进结算动画
+                chk_body, _ = ocr_region_texts(context, image, [50, 280, 620, 480])
+                if not screen_has_spend_risk(chk_body, image=image):
+                    ctrl.post_click(360, 1120).wait()
+                    time.sleep(0.7)
 
         elapsed_step = time.monotonic() - loop_ts
         if elapsed_step < interval:
@@ -669,6 +708,8 @@ def run_single_battle(
     elapsed = time.monotonic() - start_ts
     if combat_started:
         _graceful_exit_on_timeout(context, ctrl)
+        if not any(r.status == "pending" for r in SESSION.spend_records):
+            SESSION.finish_battle()
     SESSION.add_note(f"战斗辅助 ({mode}) 达到超时上限 {battle_timeout_seconds:.0f}s，已安全退出战斗")
     return BattleOutcome(
         started=combat_started,
@@ -684,10 +725,12 @@ def _graceful_exit_on_timeout(context: Any, ctrl: Any) -> None:
     try:
         exited_triggered = False
         for attempt in range(14):
+            if stop_requested():
+                return
             ctrl.post_screencap().wait()
             img = ctrl.cached_image
 
-            # 若已回到带「返回/首页/无尽排行/超限模式」的大厅界面，立即结束等待
+            # 若已回到带「返回/首页/无尽排行/超限模式」的大厅界面，立即结束等待（绝不在大厅误点左上角头像）
             lobby_check = context.run_recognition(
                 "Helper_OcrRegion",
                 img,
@@ -699,7 +742,7 @@ def _graceful_exit_on_timeout(context: Any, ctrl: Any) -> None:
                     }
                 },
             )
-            if exited_triggered and lobby_check and getattr(lobby_check, "hit", False):
+            if lobby_check and getattr(lobby_check, "hit", False):
                 return
 
             # 若正好停在复活弹窗，直接点蓝 X (614, 558) 进结算
@@ -730,7 +773,10 @@ def _graceful_exit_on_timeout(context: Any, ctrl: Any) -> None:
                 continue
 
             # 若已在结算页则点按钮离开
-            if _detect_and_handle_settlement(context, ctrl, img, combat_started=True, player_hp_bar_visible=False) is not None:
+            settle = _detect_and_handle_settlement(context, ctrl, img, combat_started=True, player_hp_bar_visible=False)
+            if settle == "cancelled":
+                return
+            if settle is not None:
                 exited_triggered = True
                 time.sleep(1.4)
                 continue

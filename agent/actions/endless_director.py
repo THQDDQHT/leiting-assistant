@@ -20,6 +20,7 @@ from agent.actions.sweep_planner import (
 from agent.core.ocr_utils import extract_integers
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -135,52 +136,6 @@ def has_active_blessing_banner_bgr(image_bgr: Any) -> bool:
     return (float(np.count_nonzero(green_btn)) / float(green_btn.size)) < 0.08
 
 
-def is_preset_toggle_on_bgr(image_bgr: Any, roi: Sequence[int] = (95, 222, 118, 48)) -> bool:
-    """判断「预设方案」弹窗内左上角「启用预设」滑块是否处于亮青蓝色开启状态。"""
-    if not isinstance(image_bgr, np.ndarray) or image_bgr.ndim != 3:
-        return True
-    x, y, w, h = [int(v) for v in roi]
-    crop = image_bgr[max(0, y) : y + h, max(0, x) : x + w]
-    if crop.size == 0:
-        return True
-    b = crop[:, :, 0].astype(np.float32)
-    g = crop[:, :, 1].astype(np.float32)
-    r = crop[:, :, 2].astype(np.float32)
-    cyan_mask = (b > 175.0) & (g > 130.0) & (r < 120.0) & ((b - r) > 75.0)
-    return (float(np.count_nonzero(cyan_mask)) / float(cyan_mask.size)) >= 0.18
-
-
-# 战前准备「本周超频装备」与「预设方案」四件装备槽位映射（720x1280 实测 oc0_prep.png / p2_equip_preset.png）
-# (部位名, 预设方案内槽位点击中心, 战前准备底部状态文字ROI)
-PRESET_EQUIP_SLOTS: tuple[tuple[str, tuple[int, int], list[int]], ...] = (
-    ("战机", (128, 392), [45, 1050, 110, 44]),
-    ("装甲", (283, 392), [176, 1050, 110, 44]),
-    ("副武器", (437, 392), [308, 1050, 110, 44]),
-    ("僚机", (592, 392), [440, 1050, 110, 44]),
-)
-
-
-def parse_overclock_bonus_pct(texts: Sequence[str]) -> int | None:
-    """解析「超频分数加成：240%」或「超频分数加成: 0%」中的整数百分比。"""
-    merged = "".join(t.strip() for t in texts if t)
-    m = re.search(r"超频分数加成\s*[:：]?\s*(\d{1,3})\s*%", merged)
-    if m:
-        return int(m.group(1))
-    m2 = re.search(r"(\d{1,3})\s*%", merged)
-    if m2 and "超频" in merged:
-        return int(m2.group(1))
-    return None
-
-
-def overclock_picker_button_roi(overclock_tag_y: int) -> list[int]:
-    """根据装备选单中「超频装备」金字 y 坐标计算同行右侧「装备 / 已装备」按钮 ROI。
-
-    实测 oc3_slot0_picker.png：「超频装备」位于行底 y≈467，同行「装备」按钮位于 y≈424（上方约 43px），
-    行高 130px，因此 [535, oc_y - 78, 148, 88] 精准命中同行且完全避开上下相邻行。
-    """
-    return [535, max(225, int(overclock_tag_y) - 78), 148, 88]
-
-
 def parse_blitz_remaining_from_modal(texts: Sequence[str]) -> int | None:
     """从「闪击・好友竞赛」弹窗提取可用闪击次数，如「还可闪击6次」「闪击 6 次」。"""
     merged = "".join(t.strip() for t in texts if t)
@@ -218,19 +173,19 @@ try:
 
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             param = json.loads(argv.custom_action_param or "{}") or {}
+            param.update(SESSION.consume_task_params("challenge_endless"))
             max_runs = max(1, int(param.get("max_runs", 1)))
             prefer_blitz = bool(param.get("prefer_blitz", True))
             max_blitz_count = max(1, min(6, int(param.get("max_blitz_count", 6))))
             fallback_to_sortie = bool(param.get("fallback_to_sortie", False))
-            equip_preset_mode = str(param.get("equip_preset_mode", "off"))
-            # 用户已要求删除自动换装并自主管理装备预设，日常默认不再覆盖任何装备预设
+            # 用户已要求删除自动换装并自主管理装备预设，绝不修改装备预设
             buy_prep_items = bool(param.get("buy_prep_items", True))
             buy_blessing = bool(param.get("buy_blessing", True))
             buy_diamond_items = bool(param.get("buy_diamond_items", True))
             target_item_count = max(0, int(param.get("target_item_count", 6)))
             battle_timeout_s = float(param.get("battle_timeout_seconds", 360.0))
-            allow_40_revive = bool(param.get("allow_40_diamond_revive", False))
-            controller = context.tasker.controller
+            allow_40_revive = bool(param.get("allow_40_diamond_revive", False)) and SESSION.allows_spend("endless_friend_revive")
+            controller = get_controller(context)
 
             blitz_runs = 0
             blitz_total_times = 0
@@ -282,14 +237,14 @@ try:
                     SESSION.add_note(f"无尽好友竞赛第 {run_idx} 场未进入战前准备页，停止")
                     break
 
-                # 3a) 装备预设确认/同步（首轮处理即可）
-                if run_idx == 1 and equip_preset_mode != "off":
-                    preset_ok, preset_note = self._ensure_equip_preset(
-                        context, controller, mode=equip_preset_mode
-                    )
-                    preset_ready = preset_ok
-                    if preset_note:
-                        prep_summary_parts.append(preset_note)
+                # 3a) 仅闪击模式且不回退出击时，先核查闪击按钮是否仍可用；若已置灰用尽则直接停止，绝不白买道具和祝福
+                blitz_roi = [155, 1145, 205, 85]
+                if prefer_blitz and not fallback_to_sortie:
+                    pre_blitz_hits = _collect_ocr_boxes(context, prep_img, "闪\\s*击", blitz_roi)
+                    if not (pre_blitz_hits and is_orange_button_active_bgr(prep_img, blitz_roi)):
+                        blitz_exhausted = True
+                        SESSION.add_note("战前准备页闪击按钮已置灰，跳过补买道具与祝福")
+                        break
 
                 # 3b) 买齐战前补给道具（目标默认 6 个）+ 祝福
                 if buy_prep_items and target_item_count > 0:
@@ -336,22 +291,30 @@ try:
                 if prefer_blitz and not blitz_exhausted and blitz_active:
                     bx, by, bw, bh, _ = blitz_hits[0]
                     controller.post_click(bx + bw // 2, by + bh // 2).wait()
-                    time.sleep(1.4)
-                    controller.post_screencap().wait()
-                    after_img = controller.cached_image
-                    toast_texts, _ = ocr_region_texts(context, after_img, [30, 500, 660, 240])
-                    toast_merged = "".join(toast_texts)
-                    after_blitz_hdr, _ = ocr_region_texts(context, after_img, [180, 140, 360, 80])
-                    if (
-                        any(k in toast_merged for k in ("已无闪击次数", "无闪击次数", "闪击次数已用尽"))
-                        or "战前准备" in "".join(after_blitz_hdr)
-                    ):
+                    after_img = None
+                    modal_texts: list[str] = []
+                    saw_exhausted = False
+                    saw_blitz_modal = False
+                    for _poll in range(3):
+                        time.sleep(0.65)
+                        controller.post_screencap().wait()
+                        after_img = controller.cached_image
+                        toast_texts, _ = ocr_region_texts(context, after_img, [30, 500, 660, 240])
+                        toast_merged = "".join(toast_texts)
+                        if any(k in toast_merged for k in ("已无闪击次数", "无闪击次数", "闪击次数已用尽")):
+                            saw_exhausted = True
+                            break
+                        modal_texts, _ = ocr_region_texts(context, after_img, [60, 220, 600, 720])
+                        modal_merged = "".join(modal_texts)
+                        if any(k in modal_merged for k in ("闪击・好友竞赛", "闪击·好友竞赛", "还可闪击")) or parse_blitz_remaining_from_modal(modal_texts) is not None:
+                            saw_blitz_modal = True
+                            break
+                    if saw_exhausted or not saw_blitz_modal:
                         blitz_exhausted = True
                         SESSION.add_note("今日好友竞赛闪击次数已用尽")
                         if not fallback_to_sortie:
                             break
                     else:
-                        modal_texts, _ = ocr_region_texts(context, after_img, [60, 220, 600, 720])
                         parsed_times = parse_blitz_remaining_from_modal(modal_texts)
                         this_blitz_times = min(max_blitz_count, parsed_times or max_blitz_count)
                         # 「闪击・好友竞赛」弹窗底部橙色按钮为「闪 击」（严格匹配按钮 ROI [160, 900, 400, 280]）
@@ -452,175 +415,6 @@ try:
                 evidence_image=chosen_ev_img,
             )
             return True
-
-        @classmethod
-        def _ensure_equip_preset(cls, context: Any, controller: Any, *, mode: str) -> tuple[bool, str]:
-            """在「战前准备」右下角检查/启用「装备预设」（支持自动换上本周 4 件 +60% 超频装备或同步仓库）。"""
-            controller.post_screencap().wait()
-            img = controller.cached_image
-            badge_texts, _ = ocr_region_texts(context, img, [575, 935, 135, 65])
-            already_on = any(k in "".join(badge_texts) for k in ("启用中", "启用"))
-            bonus_texts, _ = ocr_region_texts(context, img, [465, 892, 235, 48])
-            before_bonus = parse_overclock_bonus_pct(bonus_texts)
-
-            if mode == "keep_on" and already_on:
-                return True, "装备预设已启用"
-
-            missing_indices: list[int] = []
-            if mode == "equip_overclock":
-                for idx, (_slot_name, _slot_xy, status_roi) in enumerate(PRESET_EQUIP_SLOTS):
-                    st_texts, _ = ocr_region_texts(context, img, status_roi)
-                    st_merged = "".join(st_texts)
-                    if "未装备" in st_merged:
-                        missing_indices.append(idx)
-                # 若全部 4 件均已装备（无「未装备」）且预设已开启，直接跳过免重复进出弹窗
-                if already_on and not missing_indices and (before_bonus is None or before_bonus >= 240):
-                    return True, f"本周超频装备已齐(超频+{before_bonus if before_bonus is not None else 240}%)"
-                # 若未能读到具体「未装备」但总加成 < 240%，兜底巡检全部 4 槽
-                if not missing_indices and before_bonus is not None and before_bonus < 240:
-                    missing_indices = [0, 1, 2, 3]
-
-            # 点击右下角「装备预设」(630, 1008) 打开「预设方案」弹窗
-            if not _click_ocr(context, controller, "装备预设", [565, 950, 135, 115], wait_s=1.2):
-                controller.post_click(630, 1008).wait()
-                time.sleep(1.2)
-
-            controller.post_screencap().wait()
-            modal_img = controller.cached_image
-            modal_hdr, _ = ocr_region_texts(context, modal_img, [200, 130, 320, 80])
-            if "预设方案" not in "".join(modal_hdr):
-                return already_on, ""
-
-            changed = False
-            if not is_preset_toggle_on_bgr(modal_img, (95, 222, 118, 48)):
-                controller.post_click(154, 246).wait()
-                time.sleep(0.6)
-                changed = True
-
-            if mode == "import_warehouse":
-                if _click_ocr(context, controller, "导入仓库", [490, 210, 210, 65], wait_s=0.8):
-                    changed = True
-                else:
-                    controller.post_click(595, 245).wait()
-                    time.sleep(0.8)
-                    changed = True
-                # 点击「导入仓库装备」后会弹出「覆盖当前预设，是否继续？」二次确认框，需先点右绿「确认」
-                controller.post_screencap().wait()
-                ov_texts, _ = ocr_region_texts(context, controller.cached_image, [80, 440, 560, 240])
-                if any(k in "".join(ov_texts) for k in ("覆盖当前预设", "是否继续")):
-                    if not _click_ocr(context, controller, "^确\\s*认$|^确\\s*定$", [360, 680, 270, 120], wait_s=0.9):
-                        controller.post_click(498, 739).wait()
-                        time.sleep(0.9)
-
-            equipped_slots: list[str] = []
-            if mode == "equip_overclock" and missing_indices:
-                for idx in missing_indices:
-                    if stop_requested():
-                        break
-                    slot_name, (sx, sy), _ = PRESET_EQUIP_SLOTS[idx]
-                    controller.post_click(sx, sy).wait()
-                    time.sleep(1.1)
-                    pick_res = cls._pick_overclock_in_slot_modal(context, controller, slot_name=slot_name)
-                    if pick_res == "equipped":
-                        equipped_slots.append(slot_name)
-                        changed = True
-
-            if changed:
-                if not _click_ocr(context, controller, "保存预设", [200, 1095, 320, 95], wait_s=1.1):
-                    controller.post_click(360, 1148).wait()
-                    time.sleep(1.1)
-
-            # 若弹窗未自动关闭，点右上角蓝 X (653, 162) 返回战前准备（若弹出尚未保存则点保存方案）
-            for _ in range(3):
-                if stop_requested():
-                    break
-                controller.post_screencap().wait()
-                cur_img = controller.cached_image
-                unsaved_texts, _ = ocr_region_texts(context, cur_img, [80, 440, 560, 240])
-                if any(k in "".join(unsaved_texts) for k in ("尚未保存", "保存方案")):
-                    if not _click_ocr(context, controller, "保存方案|^确\\s*认$|^确\\s*定$", [360, 680, 270, 120], wait_s=0.9):
-                        controller.post_click(498, 739).wait()
-                        time.sleep(0.9)
-                    continue
-                chk_hdr, _ = ocr_region_texts(context, cur_img, [200, 130, 320, 80])
-                if "预设方案" not in "".join(chk_hdr):
-                    break
-                controller.post_click(653, 162).wait()
-                time.sleep(0.7)
-
-            if mode == "equip_overclock":
-                controller.post_screencap().wait()
-                after_bonus_texts, _ = ocr_region_texts(context, controller.cached_image, [465, 892, 235, 48])
-                after_bonus = parse_overclock_bonus_pct(after_bonus_texts)
-                bonus_tag = f"超频+{after_bonus}%" if after_bonus is not None else "超频预设已保存"
-                if equipped_slots:
-                    return True, f"自动换装超频装备[{','.join(equipped_slots)}]({bonus_tag})"
-                return True, f"装备预设已启用({bonus_tag})"
-            note = "已同步仓库并启用装备预设" if mode == "import_warehouse" else "已开启装备预设"
-            return True, note
-
-        @staticmethod
-        def _close_slot_picker_modal(context: Any, controller: Any) -> None:
-            for _ in range(3):
-                if stop_requested():
-                    break
-                controller.post_screencap().wait()
-                img = controller.cached_image
-                hdr, _ = ocr_region_texts(context, img, [200, 120, 320, 90])
-                merged = "".join(hdr)
-                if "预设方案" in merged or "战前准备" in merged:
-                    return
-                cls_hit = context.run_recognition("Popup_CloseX", img)
-                if cls_hit and getattr(cls_hit, "hit", False) and getattr(cls_hit, "box", None):
-                    cx, cy, cw, ch = cls_hit.box
-                    controller.post_click(cx + cw // 2, cy + ch // 2).wait()
-                else:
-                    controller.post_click(653, 115).wait()
-                time.sleep(0.7)
-
-        @classmethod
-        def _pick_overclock_in_slot_modal(cls, context: Any, controller: Any, *, slot_name: str) -> str:
-            """在「战机/装甲/副武器/僚机」选装列表中查找带「超频装备」标记的最高阶装备并点击「装备」。"""
-            last_page_sig = ""
-            for page in range(6):
-                if stop_requested():
-                    break
-                controller.post_screencap().wait()
-                img = controller.cached_image
-                # 确认仍在装备选单弹窗而非误回到预设方案
-                hdr, _ = ocr_region_texts(context, img, [200, 120, 320, 90])
-                if "预设方案" in "".join(hdr):
-                    return "not_opened"
-
-                oc_hits = _collect_ocr_boxes(context, img, "超频装备|超频", [330, 225, 225, 835])
-                for _ox, oy, _ow, _oh, _txt in oc_hits:
-                    btn_roi = overclock_picker_button_roi(oy)
-                    if _collect_ocr_boxes(context, img, "已装备", btn_roi):
-                        cls._close_slot_picker_modal(context, controller)
-                        return "already"
-                    equip_hits = _collect_ocr_boxes(context, img, "^装\\s*备$", btn_roi)
-                    if equip_hits:
-                        ex, ey, ew, eh, _ = equip_hits[0]
-                        controller.post_click(ex + ew // 2, ey + eh // 2).wait()
-                        time.sleep(1.0)
-                        # 若换装弹出确认提示则确认，并确保选装弹窗关闭回到预设方案
-                        _click_ocr(context, controller, "^确\\s*认$|^确\\s*定$", [160, 650, 400, 220], wait_s=0.8)
-                        cls._close_slot_picker_modal(context, controller)
-                        logger.info("预设方案已自动为 [%s] 换上本周超频装备", slot_name)
-                        return "equipped"
-
-                # 翻下一页前比对当前页装备标题，若已滚到底则提前停止
-                names, _ = ocr_region_texts(context, img, [155, 235, 210, 815])
-                page_sig = "|".join(names[:6])
-                if page > 0 and page_sig == last_page_sig:
-                    break
-                last_page_sig = page_sig
-                controller.post_swipe(360, 910, 360, 380, 450).wait()
-                time.sleep(0.8)
-
-            logger.info("预设方案 [%s] 未在仓库中找到本周超频装备，保留原装备", slot_name)
-            cls._close_slot_picker_modal(context, controller)
-            return "not_found"
 
         @staticmethod
         def _scroll_prep_list(controller: Any, *, to_bottom: bool) -> None:
@@ -795,7 +589,7 @@ try:
             if spec.is_diamond:
                 ok, cost, reason = execute_guarded_purchase(
                     context,
-                    action_kind=f"endless_item_{spec.name}",
+                    action_kind="endless_supply",
                     allowed_costs=[expected_price],
                     required_keywords=["批量购买", spec.name],
                     context_roi=[120, 385, 480, 265],
@@ -815,7 +609,7 @@ try:
                 controller.post_screencap().wait()
                 price_texts, _ = ocr_region_texts(context, controller.cached_image, [235, 755, 250, 90])
                 price_nums = extract_integers(" ".join(price_texts))
-                if price_nums and expected_price not in price_nums:
+                if not price_nums or expected_price not in price_nums:
                     controller.post_click(653, 412).wait()
                     time.sleep(0.7)
                     return False
@@ -870,15 +664,27 @@ try:
                 # 若误在世界竞赛/选择机友/战前准备，直接返回到无尽排行
                 if any(k in merged for k in ("世界竞赛", "战前准备", "选择机友")):
                     if "闪击" in merged:
-                        if _click_ocr(context, controller, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|知道了", [100, 660, 560, 520], wait_s=1.0):
+                        if _click_ocr(context, controller, "^继\\s*续$|^领\\s*取$|知道了", [100, 660, 560, 520], wait_s=1.0):
                             continue
                         controller.post_click(360, 1120).wait()
                         time.sleep(1.0)
                         continue
                     _click_ocr(context, controller, "返\\s*回", [540, 1170, 180, 110], wait_s=1.1)
                     continue
-                if _click_ocr(context, controller, "稍后参与|确\\s*定|确\\s*认|领\\s*取|继\\s*续|知道了", [100, 660, 560, 520], wait_s=0.9):
+                body_e, _ = ocr_region_texts(context, img, [60, 320, 600, 360])
+                if screen_has_spend_risk(body_e, image=img):
+                    _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 220], wait_s=0.8)
+                    return False
+                if _click_ocr(context, controller, "稍后参与|^领\\s*取$|^继\\s*续$|知道了", [100, 660, 560, 520], wait_s=0.9):
                     continue
+                conf_e = _collect_ocr_boxes(context, img, "^确\\s*定$|^确\\s*认$", [100, 660, 560, 520])
+                if conf_e:
+                    all_btns_e = _collect_ocr_boxes(context, img, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+                    if is_modal_safe_to_confirm(body_e, image=img, all_boxes=all_btns_e):
+                        cx, cy, cw, ch, _ = conf_e[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.9)
+                        continue
                 time.sleep(0.6)
             return False
 
@@ -912,14 +718,26 @@ try:
                 if any(k in "".join(mid_check) for k in ("继续闪击", "尚未购买祝福", "道具数量不足")):
                     if _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 220], wait_s=0.9):
                         continue
+                if screen_has_spend_risk(mid_check, image=img):
+                    _click_ocr(context, controller, "取\\s*消", [60, 640, 320, 220], wait_s=0.9)
+                    break
                 if _click_ocr(
                     context,
                     controller,
-                    "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|领取奖励|知道了|稍后参与",
+                    "^继\\s*续$|^领\\s*取$|领取奖励|知道了|稍后参与",
                     [100, 660, 560, 520],
                     wait_s=0.9,
                 ):
                     continue
+                conf_c = _collect_ocr_boxes(context, img, "^确\\s*定$|^确\\s*认$", [100, 660, 560, 520])
+                if conf_c:
+                    all_btns_c = _collect_ocr_boxes(context, img, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+                    if is_modal_safe_to_confirm(mid_check, image=img, all_boxes=all_btns_c):
+                        cx, cy, cw, ch, _ = conf_c[0]
+                        controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        time.sleep(0.9)
+                        continue
+                    break
                 if "闪击" in merged_hdr:
                     controller.post_click(360, 1120).wait()
                     time.sleep(1.1)

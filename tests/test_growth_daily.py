@@ -98,19 +98,22 @@ def test_boss_reward_slots_cover_primary_and_two_newest_distinct():
 
 
 
-def test_first_fleet_can_equip_from_storage_and_keep_a_different_growth_target():
-    from agent.core.fleet_plan import first_fleet
-    held={"群星意志":10,"守月魔殇":6,"流影永锢":5,"集束光刃":5,"彻翼巡星":10,"斩夜流萤":0}
-    result=first_fleet(held,{"战机":"其他战机","装甲":"守月魔殇","副武器":"集束光刃"})
-    assert result["当前上阵"]=={"战机":"群星意志","装甲":"守月魔殇","副武器":"彻翼巡星"}
-    assert result["长期养成"]=={"战机":"群星意志","装甲":"流影永锢","副武器":"斩夜流萤"}
+def test_dead_auto_equip_and_starlight_modules_are_removed():
+    import importlib.util
+
+    assert importlib.util.find_spec("agent.core.fleet_plan") is None
+    assert importlib.util.find_spec("agent.actions.starlight_growth") is None
 
 
-def test_quick_evolution_distinguishes_purple_result_and_tracks_all_five_ranks():
-    from agent.actions.quick_evolution import PURPLE_COPIES,purple_output
-    image=np.zeros((1280,720,3),dtype=np.uint8)
-    image[960:982,326:350]=[60,18,45]
+def test_quick_evolution_distinguishes_purple_result_and_prunes_dead_legacy():
+    from agent.actions import quick_evolution
+    from agent.actions.quick_evolution import purple_output
+
+    image = np.zeros((1280, 720, 3), dtype="uint8")
+    image[960:982, 326:350] = [60, 18, 45]
     assert purple_output(image)
-    image[960:982,326:350]=[100,65,10]
+    image[960:982, 326:350] = [100, 65, 10]
     assert not purple_output(image)
-    assert PURPLE_COPIES==(1,1,1,2,3) and 1+sum(PURPLE_COPIES)==9
+    assert not hasattr(quick_evolution, "PURPLE_COPIES")
+    assert not hasattr(quick_evolution, "craft_purple")
+    assert not hasattr(quick_evolution, "upgrade_target")

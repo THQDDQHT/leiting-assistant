@@ -188,9 +188,7 @@ def test_boss_tier_filter_allows_only_nightmare_and_extreme():
 
 def test_endless_batch_purchase_planner_and_blitz_parser():
     from agent.actions.endless_director import (
-        overclock_picker_button_roi,
         parse_blitz_remaining_from_modal,
-        parse_overclock_bonus_pct,
         plan_batch_purchase_steps,
     )
 
@@ -211,15 +209,7 @@ def test_endless_batch_purchase_planner_and_blitz_parser():
     assert parse_blitz_remaining_from_modal(["闪击・好友竞赛", "还可闪击6次"]) == 6
     assert parse_blitz_remaining_from_modal(["闪击 3 次"]) == 3
     assert parse_blitz_remaining_from_modal(["战前准备"]) is None
-    # 超频分数加成解析与选单按钮 ROI 对齐（实测 oc3_slot0_picker.png: oc_y=467 -> 装备按钮 y=424）
-    assert parse_overclock_bonus_pct(["超频分数加成:0%"]) == 0
-    assert parse_overclock_bonus_pct(["超频分数加成：240%"]) == 240
-    assert parse_overclock_bonus_pct(["战前准备"]) is None
-    rx, ry, rw, rh = overclock_picker_button_roi(467)
-    assert rx == 535 and rw == 148
-    assert ry <= 424 <= ry + rh  # 命中同行「装备」
-    assert not (ry <= 283 <= ry + rh)  # 不误伤上一行「已装备」
-    assert not (ry <= 565 <= ry + rh)  # 不误伤下一行「装备」
+    # 已彻底移除无尽自动换装超频代码
 
 
 @pytest.mark.skipif(
@@ -257,11 +247,7 @@ def test_endless_yellow_owned_badge_detector_on_live_captures():
         assert has_yellow_owned_badge_bgr(after_bgr, 703) is True   # 高能爆弹 909
         assert has_active_blessing_banner_bgr(after_bgr) is True
 
-    preset_path = CAPTURES_DIR / "probe_endless" / "p2_equip_preset.png"
-    if preset_path.exists():
-        from agent.actions.endless_director import is_preset_toggle_on_bgr
-
-        assert is_preset_toggle_on_bgr(_load_bgr("probe_endless/p2_equip_preset.png")) is True
+    # 已彻底移除无尽自动装备预设代码
 
 
 

@@ -119,11 +119,14 @@ def event_shop(context, page):
                     if saw_sold_out:
                         claimed, status = 2, "免费档由可领变为已售罄"
                 break
-        if any(
-            any(tok in b[4].strip() for tok in ("已售罄", "已领取", "售罄"))
-            for b in page.within([455, 555, 255, 580])
-        ) or any(
-            re.search(r"每日限量[：:]?\s*0(?:/\d+)?", b[4].strip()) for b in page.within([440, 555, 270, 580])
+        free_row_boxes = page.within([15, 555, 695, 165])
+        free_row_text = "".join(b[4].strip() for b in free_row_boxes)
+        if (
+            any(tok in free_row_text for tok in ("每日限量", "免费", "雷暴涡芯"))
+            and (
+                any(tok in b[4].strip() for b in page.within([455, 555, 255, 165]) for tok in ("已售罄", "已领取", "售罄"))
+                or bool(re.search(r"每日限量[：:]?\s*0(?:/\d+)?", free_row_text))
+            )
         ):
             status = "每日免费档已售罄"
             break
@@ -202,7 +205,11 @@ def run_thunder(context, page, metrics):
                     break
                 continue
             # Do not open the store to replenish event currency.
-            if after.find("购买|前往获取|道具不足", [62, 440, 596, 410]):
+            modal_txts = "".join(b[4] for b in after.within([62, 440, 596, 410]))
+            if any(k in modal_txts for k in ("购买", "前往获取", "道具不足", "消耗钻石", "花费")):
+                cancel = after.find_first("取消|关闭|[xX×]", [60, 440, 600, 460])
+                if cancel:
+                    after.click(cancel)
                 break
         else:
             break
@@ -245,6 +252,8 @@ def run_starmap(context, page, metrics):
         cur = screen(context, .35)
         if not cur.find("点击光点可查看任务", [369, 320, 304, 111]):
             break
+        if not isinstance(cur.image, np.ndarray) or cur.image.shape[:2] != (1280, 720):
+            break
         dots = cur.image[1066:1081, 304:416].astype(int)
         b, g, r = dots.transpose(2, 0, 1)
         _, xs = np.where((r > 200) & (g > 140) & (r - b > 95))
@@ -260,6 +269,8 @@ def run_starmap(context, page, metrics):
         if not page.find("点击光点可查看任务",[369,320,304,111]):
             break
         # The selected page diamond in the bottom pager is gold.
+        if not isinstance(page.image, np.ndarray) or page.image.shape[:2] != (1280, 720):
+            break
         dots=page.image[1066:1081,304:416].astype(int)
         b,g,r=dots.transpose(2,0,1)
         _,xs=np.where((r>200)&(g>140)&(r-b>95))

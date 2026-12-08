@@ -12,6 +12,7 @@ from agent.actions.sweep_planner import LtSweepPlannerAction
 from agent.actions.warehouse_clean import _close_modal_until_gone
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, resolve_asset_path
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 TAB_X = {3: 145, 4: 360, 5: 575}
@@ -30,7 +31,7 @@ def next_material(stocks, unavailable, target=100):
 @lru_cache(maxsize=1)
 def digit_samples():
     import cv2
-    path=Path(__file__).resolve().parents[2]/"assets/resource/image/material_stock_digits.png"
+    path=resolve_asset_path("image", "material_stock_digits.png")
     image=cv2.imread(str(path),cv2.IMREAD_GRAYSCALE)
     if image is None:
         return {}
@@ -139,7 +140,8 @@ def run_materials(context):
     reason = "读数已达标"
     for _ in range(80):
         if stop_requested():
-            return False
+            reason = "外部停止"
+            break
         target = next_material(stocks,unavailable)
         if target is None:
             if len(stocks)!=12 or None in stocks.values() or unavailable:
@@ -181,6 +183,8 @@ def run_materials(context):
         if state == "no_stamina":
             reason="体力不足"
             break
+        if state == "backpack_full":
+            continue
         page = select_tab(context,star)
         if not page:
             reason="扫荡后未回到材料面板"
@@ -197,7 +201,8 @@ def run_materials(context):
     SESSION.update_task_evidence("sweep_advance_materials",
         status="completed" if reason=="读数已达标" else "incomplete",message=reason,
         metrics={"进阶材料扫荡":done, "各星库存":{str(s):[stocks.get((s,i)) for i in range(4)] for s in TAB_X}})
-    _close_modal_until_gone(context,context.tasker.controller,"快速扫荡",[190,75,340,105],(654,140))
+    if not stop_requested():
+        _close_modal_until_gone(context,get_controller(context),"快速扫荡",[190,75,340,105],(654,140))
     return True
 
 

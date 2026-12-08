@@ -500,8 +500,8 @@
             "label": "免费夺宝（宝箱、转盘与每日星辉）"
         },
         "next": [
-            "Treasure_ResumeWheel",
             "[JumpBack]Session_InitConfig",
+            "Treasure_ResumeWheel",
             "[JumpBack]Popup_LoginQrRequired",
             "[JumpBack]Popup_NetworkReconnect",
             "[JumpBack]Popup_EventMatchLater",
@@ -568,7 +568,7 @@
         "roi": [
             15,
             1090,
-            480,
+            690,
             95
         ],
         "threshold": 0.78,
@@ -710,11 +710,16 @@
         "post_delay": 1000,
         "post_wait_freezes": 400,
         "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
             "Mail_PopupReady"
         ],
         "attach": {
             "calibration_status": "verified_live_20261125"
-        }
+        },
+        "on_error": [
+            "Activity_BackHome"
+        ]
     },
     "Mail_PopupReady": {
         "recognition": "OCR",
@@ -763,6 +768,9 @@
             "Activity_OpenFromHome",
             "[JumpBack]Router_ClickHomeButton",
             "[JumpBack]Router_ClickBackButton"
+        ],
+        "on_error": [
+            "HomeReward_BackHome"
         ]
     },
     "Activity_OpenFromHome": {
@@ -778,11 +786,16 @@
         "post_delay": 1100,
         "post_wait_freezes": 400,
         "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
             "Activity_PageReady"
         ],
         "attach": {
             "calibration_status": "verified_live_20261125"
-        }
+        },
+        "on_error": [
+            "HomeReward_BackHome"
+        ]
     },
     "Activity_PageReady": {
         "recognition": "OCR",
@@ -815,6 +828,9 @@
             "HomeReward_OpenFromHome",
             "[JumpBack]Router_ClickHomeButton",
             "[JumpBack]Router_ClickBackButton"
+        ],
+        "on_error": [
+            "DailyRewards_Finish"
         ]
     },
     "HomeReward_OpenFromHome": {
@@ -830,11 +846,16 @@
         "post_delay": 1000,
         "post_wait_freezes": 400,
         "next": [
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
             "HomeReward_PopupReady"
         ],
         "attach": {
             "calibration_status": "verified_live_20261125"
-        }
+        },
+        "on_error": [
+            "DailyRewards_Finish"
+        ]
     },
     "HomeReward_PopupReady": {
         "recognition": "OCR",
@@ -851,20 +872,6 @@
         "next": [
             "DailyRewards_Finish"
         ]
-    },
-    "HomeReward_ClaimDaily": {
-        "recognition": "OCR",
-        "expected": "^领取$",
-        "roi": [
-            520,
-            210,
-            180,
-            840
-        ],
-        "action": "Click",
-        "post_delay": 1000,
-        "post_wait_freezes": 400,
-        "max_hit": 12
     },
     "DailyRewards_Finish": {
         "recognition": "DirectHit",
@@ -925,7 +932,10 @@
             "event": "task_completed",
             "task_name": "daily_rotating_events",
             "label": "限时活动免费次数与奖励"
-        }
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
     },
     "Rotating_Home": {
         "recognition": "OCR",

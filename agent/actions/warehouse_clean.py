@@ -9,6 +9,7 @@ from agent.actions.session_reporter import capture_task_evidence_image
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
 from agent.core.safety_guard import AssetSafetyGuard
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +55,36 @@ def _ocr_present(context: Any, controller: Any, expected: str, roi: list[int]) -
 
 
 def _dismiss_reward_popups(context: Any, controller: Any, max_clicks: int = 5) -> int:
+    from agent.actions.sweep_planner import _collect_ocr_boxes
+    from agent.recognitions.diamond_price_reco import ocr_region_texts
+
     dismissed = 0
     for _ in range(max_clicks):
         if stop_requested():
             break
-        if _ocr_click(context, controller, "^领\\s*取$|^确\\s*定$|^确\\s*认$|^继\\s*续$|知道了", [120, 640, 480, 560], wait_s=0.9):
+        controller.post_screencap().wait()
+        img = controller.cached_image
+        body, _ = ocr_region_texts(context, img, [60, 320, 600, 380])
+        if screen_has_spend_risk(body, image=img):
+            cancel = _collect_ocr_boxes(context, img, "取\\s*消", [60, 620, 320, 260])
+            if cancel:
+                cx, cy, cw, ch, _ = cancel[0]
+                controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                time.sleep(0.8)
+            break
+        if _ocr_click(context, controller, "^领\\s*取$|^继\\s*续$|知道了", [120, 640, 480, 560], wait_s=0.9):
             dismissed += 1
             continue
+        conf = _collect_ocr_boxes(context, img, "^确\\s*定$|^确\\s*认$", [120, 640, 480, 560])
+        if conf:
+            all_btns = _collect_ocr_boxes(context, img, "^取\\s*消$|^确\\s*定$|^确\\s*认$", [60, 620, 600, 320])
+            if is_modal_safe_to_confirm(body, image=img, all_boxes=all_btns):
+                cx, cy, cw, ch, _ = conf[0]
+                controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                time.sleep(0.9)
+                dismissed += 1
+                continue
+            break
         if _ocr_present(context, controller, "恭喜获得|获得物品|合成成功", [120, 160, 480, 280]):
             controller.post_click(360, 1080).wait()
             time.sleep(0.8)
@@ -160,10 +184,11 @@ def _run_exp_synthesis_dialog(context: Any, controller: Any, max_rounds_per_tab:
                 synthesized += 1
                 no_receipt_streak = 0
             else:
-                # 若合成按钮已变灰无反应，避免空转
+                # 仅当核实可合成项由有变无时计 1 次，否则不盲目记账
                 no_receipt_streak += 1
-                if can_synth is True and no_receipt_streak == 1:
+                if can_synth is True and _has_synthesizable_exp_items(context, controller) is False:
                     synthesized += 1
+                    break
                 if no_receipt_streak >= 2:
                     break
     # 关闭经验合成面板（实测蓝 X 在 (654, 140)）
@@ -185,14 +210,23 @@ def _run_equip_auto_synthesis(context: Any, controller: Any) -> int:
         _ocr_click(context, controller, tier_name, tier_roi, wait_s=0.7)
         if _ocr_click(context, controller, "自动合成", [145, 1145, 225, 105], wait_s=1.2):
             # 实测弹窗为「将开始自动合成... 确认开始吗？」+ 右侧绿按钮「确 认」[390, 700, 225, 75]
-            if _ocr_click(context, controller, "确\\s*认|确\\s*定", [340, 660, 320, 160], wait_s=1.5):
+            from agent.recognitions.diamond_price_reco import ocr_region_texts
+
+            controller.post_screencap().wait()
+            chk_img = controller.cached_image
+            chk_body, _ = ocr_region_texts(context, chk_img, [60, 420, 600, 280])
+            chk_merged = "".join(chk_body)
+            is_auto_confirm = ("自动合成" in chk_merged or "确认开始吗" in chk_merged) and not screen_has_spend_risk(
+                chk_body, image=chk_img
+            )
+            if is_auto_confirm and _ocr_click(context, controller, "确\\s*认|确\\s*定", [340, 660, 320, 160], wait_s=1.5):
                 rounds += 1
                 # 自动合成会持续多秒直到获得 S 装或材料不足，动态等待并清理结束提示
                 for _ in range(12):
                     if stop_requested():
                         break
                     time.sleep(1.5)
-                    if _ocr_click(context, controller, "确\\s*认|确\\s*定|领取|继续|知道了", [120, 660, 520, 480], wait_s=0.8):
+                    if _dismiss_reward_popups(context, controller, max_clicks=2) > 0:
                         continue
                     if _ocr_present(context, controller, "恭喜获得|获得物品|合成完成|S装备", [100, 160, 520, 320]):
                         controller.post_click(360, 1120).wait()
@@ -229,12 +263,13 @@ try:
 
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             param = json.loads(argv.custom_action_param or "{}") or {}
+            param.update(SESSION.consume_task_params("warehouse_maintain"))
             mode = str(param.get("mode", "routine_maintain"))
             enable_exp_synth = bool(param.get("enable_exp_synthesis", True))
             enable_equip_synth = bool(param.get("enable_equip_auto_synthesis", True))
             enable_wreck_sale = bool(param.get("enable_wreck_sale", False))
             whitelist = [str(w) for w in param.get("whitelist_wrecks", [])]
-            controller = context.tasker.controller
+            controller = get_controller(context)
 
             if mode == "backpack_full_popup":
                 if enable_exp_synth:

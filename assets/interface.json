@@ -79,7 +79,8 @@
             ],
             "description": "拉起《雷霆战机：集结》APP，自动清理开屏公告/活动弹窗；若检测到登录过期扫码页则截屏通知提醒。",
             "option": [
-                "opt_game_package"
+                "opt_game_package",
+                "opt_zero_spend_lock"
             ]
         },
         {
@@ -147,7 +148,7 @@
             "group": [
                 "sweep"
             ],
-            "description": "动态扫描英雄快速扫荡列表并清完可用次数，或按自定义关卡计划扫荡。",
+            "description": "动态扫描英雄快速扫荡列表并清完可用次数（可选是否领取双倍奖励）。",
             "option": [
                 "opt_sweep_strategy"
             ]
@@ -227,11 +228,10 @@
             "group": [
                 "challenge"
             ],
-            "description": "仅参加无尽好友竞赛（不打 PVP / 不进世界竞赛），支持自动在装备预设中换上本周 4 件超频装备（+60%×4）、买齐 6 个战前道具（含祝福与炽焰冲击）及最多 6 次 VIP 闪击。",
+            "description": "仅参加无尽好友竞赛（不打 PVP / 不进世界竞赛），保留用户自定义装备预设不改动，支持买齐 6 个战前道具（含祝福与炽焰冲击）及最多 6 次 VIP 闪击。",
             "option": [
                 "opt_endless_blitz",
                 "opt_endless_prep_items",
-                "opt_endless_equip_preset",
                 "opt_endless_runs"
             ]
         },
@@ -580,12 +580,12 @@
         },
         "opt_sweep_strategy": {
             "type": "select",
-            "label": "关卡扫荡模式",
+            "label": "英雄扫荡策略",
             "default_case": "hero_all_materials",
             "cases": [
                 {
                     "name": "hero_all_materials",
-                    "label": "英雄全部战神材料（动态遍历）",
+                    "label": "英雄全部战神材料（含双倍奖励）",
                     "pipeline_override": {
                         "Sweep_RunPlanner": {
                             "custom_action_param": {
@@ -596,13 +596,13 @@
                     }
                 },
                 {
-                    "name": "custom_plan",
-                    "label": "按本地自定义关卡表扫荡",
+                    "name": "hero_all_no_double",
+                    "label": "英雄全部战神材料（跳过双倍奖励）",
                     "pipeline_override": {
                         "Sweep_RunPlanner": {
                             "custom_action_param": {
-                                "mode": "custom_plan",
-                                "claim_double": true
+                                "mode": "hero_all_materials",
+                                "claim_double": false
                             }
                         }
                     }
@@ -648,8 +648,9 @@
                     "name": "on",
                     "label": "开启（推荐）",
                     "pipeline_override": {
-                        "Warehouse_CleanAction": {
+                        "Warehouse_ParamExpSynth": {
                             "custom_action_param": {
+                                "task": "warehouse_maintain",
                                 "enable_exp_synthesis": true
                             }
                         }
@@ -659,8 +660,9 @@
                     "name": "off",
                     "label": "关闭",
                     "pipeline_override": {
-                        "Warehouse_CleanAction": {
+                        "Warehouse_ParamExpSynth": {
                             "custom_action_param": {
+                                "task": "warehouse_maintain",
                                 "enable_exp_synthesis": false
                             }
                         }
@@ -678,8 +680,9 @@
                     "name": "off",
                     "label": "关闭（仅合成与经验整理）",
                     "pipeline_override": {
-                        "Warehouse_CleanAction": {
+                        "Warehouse_ParamSale": {
                             "custom_action_param": {
+                                "task": "warehouse_maintain",
                                 "enable_wreck_sale": false
                             }
                         }
@@ -689,8 +692,9 @@
                     "name": "on",
                     "label": "开启（严格按白名单出售）",
                     "pipeline_override": {
-                        "Warehouse_CleanAction": {
+                        "Warehouse_ParamSale": {
                             "custom_action_param": {
+                                "task": "warehouse_maintain",
                                 "enable_wreck_sale": true
                             }
                         }
@@ -707,8 +711,9 @@
                     "name": "nine",
                     "label": "每站补满 9/12（性价比最高）",
                     "pipeline_override": {
-                        "Overlimit_RunDirector": {
+                        "Overlimit_ParamTarget": {
                             "custom_action_param": {
+                                "task": "challenge_overlimit",
                                 "target_slots_per_board": 9
                             }
                         }
@@ -718,8 +723,9 @@
                     "name": "six",
                     "label": "仅打普通 6/12（不花钻）",
                     "pipeline_override": {
-                        "Overlimit_RunDirector": {
+                        "Overlimit_ParamTarget": {
                             "custom_action_param": {
+                                "task": "challenge_overlimit",
                                 "target_slots_per_board": 6
                             }
                         }
@@ -729,8 +735,9 @@
                     "name": "twelve",
                     "label": "尝试补满 12/12",
                     "pipeline_override": {
-                        "Overlimit_RunDirector": {
+                        "Overlimit_ParamTarget": {
                             "custom_action_param": {
+                                "task": "challenge_overlimit",
                                 "target_slots_per_board": 12
                             }
                         }
@@ -748,9 +755,10 @@
                     "name": "off",
                     "label": "关闭",
                     "pipeline_override": {
-                        "Overlimit_RunDirector": {
+                        "Overlimit_ParamMaxTrial": {
                             "custom_action_param": {
-                                "use_max_trial": false
+                                "use_max_trial": false,
+                                "task": "challenge_overlimit"
                             }
                         }
                     }
@@ -759,10 +767,11 @@
                     "name": "on",
                     "label": "开启（双帧确认 200 钻）",
                     "pipeline_override": {
-                        "Overlimit_RunDirector": {
+                        "Overlimit_ParamMaxTrial": {
                             "custom_action_param": {
                                 "use_max_trial": true,
-                                "max_trial_cost": 200
+                                "max_trial_cost": 200,
+                                "task": "challenge_overlimit"
                             }
                         }
                     }
@@ -778,9 +787,10 @@
                     "name": "one",
                     "label": "1 场（完成日常）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamRuns": {
                             "custom_action_param": {
-                                "max_runs": 1
+                                "max_runs": 1,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -789,9 +799,10 @@
                     "name": "two",
                     "label": "2 场（日常与宝箱）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamRuns": {
                             "custom_action_param": {
-                                "max_runs": 2
+                                "max_runs": 2,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -800,9 +811,10 @@
                     "name": "five",
                     "label": "5 场（刷每日装备箱）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamRuns": {
                             "custom_action_param": {
-                                "max_runs": 5
+                                "max_runs": 5,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -819,11 +831,12 @@
                     "name": "blitz_only_6",
                     "label": "仅 VIP 闪击（最多 6 次，用尽即停，推荐）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamBlitz": {
                             "custom_action_param": {
                                 "prefer_blitz": true,
                                 "max_blitz_count": 6,
-                                "fallback_to_sortie": false
+                                "fallback_to_sortie": false,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -832,11 +845,12 @@
                     "name": "blitz_then_sortie",
                     "label": "优先 6 次闪击，用尽后继续单次出击",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamBlitz": {
                             "custom_action_param": {
                                 "prefer_blitz": true,
                                 "max_blitz_count": 6,
-                                "fallback_to_sortie": true
+                                "fallback_to_sortie": true,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -845,10 +859,11 @@
                     "name": "sortie_only",
                     "label": "关闭闪击（仅单次好友实战出击）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamBlitz": {
                             "custom_action_param": {
                                 "prefer_blitz": false,
-                                "fallback_to_sortie": true
+                                "fallback_to_sortie": true,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -865,12 +880,13 @@
                     "name": "buy_all_6",
                     "label": "全部买齐 6 个（含祝福与 20 钻炽焰冲击，推荐）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamPrepItems": {
                             "custom_action_param": {
                                 "buy_prep_items": true,
                                 "buy_blessing": true,
                                 "buy_diamond_items": true,
-                                "target_item_count": 6
+                                "target_item_count": 6,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -879,12 +895,13 @@
                     "name": "gold_only_6",
                     "label": "仅买金币道具 6 个 + 祝福（不花钻）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamPrepItems": {
                             "custom_action_param": {
                                 "buy_prep_items": true,
                                 "buy_blessing": true,
                                 "buy_diamond_items": false,
-                                "target_item_count": 6
+                                "target_item_count": 6,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -893,62 +910,11 @@
                     "name": "off",
                     "label": "关闭（不买战前道具）",
                     "pipeline_override": {
-                        "Endless_RunDirector": {
+                        "Endless_ParamPrepItems": {
                             "custom_action_param": {
                                 "buy_prep_items": false,
-                                "buy_blessing": false
-                            }
-                        }
-                    }
-                }
-            ]
-        },
-        "opt_endless_equip_preset": {
-            "type": "select",
-            "label": "无尽装备预设与本周超频换装",
-            "description": "控制战前准备页右下角「装备预设」方案，推荐自动在预设中换上左侧 4 件本周超频装备（最高 +240% 分数加成）并保存启用。",
-            "default_case": "off",
-            "cases": [
-                {
-                    "name": "equip_overclock",
-                    "label": "自动换上本周 4 件超频装备（+60%×4）并启用预设（推荐）",
-                    "pipeline_override": {
-                        "Endless_RunDirector": {
-                            "custom_action_param": {
-                                "equip_preset_mode": "equip_overclock"
-                            }
-                        }
-                    }
-                },
-                {
-                    "name": "keep_on",
-                    "label": "仅保持启用「装备预设」（不改动已配装备）",
-                    "pipeline_override": {
-                        "Endless_RunDirector": {
-                            "custom_action_param": {
-                                "equip_preset_mode": "keep_on"
-                            }
-                        }
-                    }
-                },
-                {
-                    "name": "import_warehouse",
-                    "label": "开启预设并同步「导入仓库装备」",
-                    "pipeline_override": {
-                        "Endless_RunDirector": {
-                            "custom_action_param": {
-                                "equip_preset_mode": "import_warehouse"
-                            }
-                        }
-                    }
-                },
-                {
-                    "name": "off",
-                    "label": "不调整装备预设",
-                    "pipeline_override": {
-                        "Endless_RunDirector": {
-                            "custom_action_param": {
-                                "equip_preset_mode": "off"
+                                "buy_blessing": false,
+                                "task": "challenge_endless"
                             }
                         }
                     }
@@ -964,10 +930,11 @@
                     "name": "hit_tank",
                     "label": "受击生存挂机流（推荐）",
                     "pipeline_override": {
-                        "Cruise_RunDirector": {
+                        "Cruise_ParamBuild": {
                             "custom_action_param": {
                                 "strategy": "priority",
-                                "build_preset": "hit_tank"
+                                "build_preset": "hit_tank",
+                                "task": "challenge_cruise"
                             }
                         }
                     }
@@ -976,10 +943,11 @@
                     "name": "dps_burst",
                     "label": "高输出清屏流",
                     "pipeline_override": {
-                        "Cruise_RunDirector": {
+                        "Cruise_ParamBuild": {
                             "custom_action_param": {
                                 "strategy": "priority",
-                                "build_preset": "dps_burst"
+                                "build_preset": "dps_burst",
+                                "task": "challenge_cruise"
                             }
                         }
                     }
@@ -988,9 +956,10 @@
                     "name": "highest_quality",
                     "label": "纯按品质最高选卡",
                     "pipeline_override": {
-                        "Cruise_RunDirector": {
+                        "Cruise_ParamBuild": {
                             "custom_action_param": {
-                                "strategy": "highest_quality"
+                                "strategy": "highest_quality",
+                                "task": "challenge_cruise"
                             }
                         }
                     }
@@ -1006,9 +975,10 @@
                     "name": "off",
                     "label": "关闭（仅免费复活）",
                     "pipeline_override": {
-                        "Cruise_RunDirector": {
+                        "Cruise_ParamRevive": {
                             "custom_action_param": {
-                                "allow_40_diamond_revive": false
+                                "allow_40_diamond_revive": false,
+                                "task": "challenge_cruise"
                             }
                         }
                     }
@@ -1017,13 +987,42 @@
                     "name": "on",
                     "label": "开启（双帧核对 20 / 40 钻）",
                     "pipeline_override": {
-                        "Cruise_RunDirector": {
+                        "Cruise_ParamRevive": {
                             "custom_action_param": {
                                 "allow_40_diamond_revive": true,
                                 "allowed_revive_costs": [
                                     20,
                                     40
-                                ]
+                                ],
+                                "task": "challenge_cruise"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "opt_zero_spend_lock": {
+            "type": "switch",
+            "label": "强制零氪锁（覆写预算为 0 钻）",
+            "description": "开启后无论全局预算填多少，本轮运行一律锁定 0 钻上限（供「零氪安全验证」预设使用）。",
+            "default_case": "off",
+            "cases": [
+                {
+                    "name": "off",
+                    "label": "关闭（沿用全局钻石预算）",
+                    "pipeline_override": {
+                        "Session_InitBudgetCap": {
+                            "custom_action_param": {}
+                        }
+                    }
+                },
+                {
+                    "name": "on",
+                    "label": "开启（严格 0 钻零消耗）",
+                    "pipeline_override": {
+                        "Session_InitBudgetCap": {
+                            "custom_action_param": {
+                                "diamond_budget_cap": 0
                             }
                         }
                     }
@@ -1039,7 +1038,10 @@
             "task": [
                 {
                     "name": "startup_and_home",
-                    "enabled": true
+                    "enabled": true,
+                    "option": {
+                        "opt_zero_spend_lock": "on"
+                    }
                 },
                 {
                     "name": "daily_shop_explore",
@@ -1062,6 +1064,10 @@
                     "option": {
                         "opt_sweep_strategy": "hero_all_materials"
                     }
+                },
+                {
+                    "name": "sweep_advance_materials",
+                    "enabled": true
                 },
                 {
                     "name": "sweep_events_and_boss",
@@ -1111,7 +1117,7 @@
         {
             "name": "vip_full_daily",
             "label": "VIP 日常全清一条龙",
-            "description": "覆盖全日常、买满体力、全英雄材料与活动/BOSS扫荡、四站超限 9/12（200 钻 MAX）与巡航。",
+            "description": "覆盖全日常、买满体力、全英雄/进阶材料与活动/BOSS扫荡、四站超限 9/12（默认不开 200 钻 MAX，可手动开启）与巡航。",
             "task": [
                 {
                     "name": "startup_and_home",
@@ -1151,6 +1157,10 @@
                     }
                 },
                 {
+                    "name": "sweep_advance_materials",
+                    "enabled": true
+                },
+                {
                     "name": "sweep_events_and_boss",
                     "enabled": true
                 },
@@ -1174,8 +1184,7 @@
                     "enabled": true,
                     "option": {
                         "opt_endless_blitz": "blitz_only_6",
-                        "opt_endless_prep_items": "buy_all_6",
-                        "opt_endless_equip_preset": "off"
+                        "opt_endless_prep_items": "buy_all_6"
                     }
                 },
                 {
@@ -1246,6 +1255,10 @@
                 },
                 {
                     "name": "sweep_hero_and_levels",
+                    "enabled": true
+                },
+                {
+                    "name": "sweep_advance_materials",
                     "enabled": true
                 },
                 {

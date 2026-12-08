@@ -29,7 +29,10 @@ def connect_best_adb_controller(
     from maa.define import MaaAdbScreencapMethodEnum
     from maa.toolkit import Toolkit
 
-    Toolkit.init_option(str(project_root))
+    if hasattr(Toolkit, "set_log_dir"):
+        Toolkit.set_log_dir(str(Path(project_root) / "debug"))
+    else:
+        Toolkit.init_option(str(project_root))
 
     candidates: list[tuple[str, int, dict[str, Any]]] = []
     if mumu_path and Path(mumu_path).exists():
@@ -56,12 +59,17 @@ def connect_best_adb_controller(
             if not ctrl.post_connection().wait().succeeded:
                 last_err = f"{label} connect failed"
                 continue
-            ctrl.post_screencap().wait()
-            img = ctrl.cached_image
-            mean_v = float(img.mean()) if isinstance(img, np.ndarray) and img.size > 0 else 0.0
-            if mean_v >= 2.5:
-                logger.info("MuMu 控制器已就绪：backend=%s (mean=%.1f)", label, mean_v)
-                return ctrl, label
+            mean_v = 0.0
+            for probe_idx in range(3):
+                if probe_idx > 0:
+                    time.sleep(0.15)
+                if not ctrl.post_screencap().wait().succeeded:
+                    continue
+                img = ctrl.cached_image
+                mean_v = float(img.mean()) if isinstance(img, np.ndarray) and img.size > 0 else 0.0
+                if mean_v >= 2.5:
+                    logger.info("MuMu 控制器已就绪：backend=%s (mean=%.1f)", label, mean_v)
+                    return ctrl, label
             logger.warning(
                 "截屏后端 %s 返回黑帧 (mean=%.2f，常见于 Session 0 跨会话隔离)，自动尝试下一后端",
                 label,
@@ -84,6 +92,7 @@ class _NemuDirectTouch:
         self._handle: int = 0
         self._scale_x: float = 1.5
         self._scale_y: float = 1.5
+        self._lock = threading.Lock()
         if os.name != "nt":
             return
 
@@ -117,10 +126,13 @@ class _NemuDirectTouch:
                     ctypes.c_void_p,
                 ]
                 lib.nemu_capture_display.restype = ctypes.c_int
-                lib.nemu_capture_display(h, 0, 0, ctypes.byref(w), ctypes.byref(ht), None)
-                if w.value > 0 and ht.value > 0:
+                cap_ret = lib.nemu_capture_display(h, 0, 0, ctypes.byref(w), ctypes.byref(ht), None)
+                if cap_ret == 0 and w.value > 0 and ht.value > 0:
                     self._scale_x = float(w.value) / 720.0
                     self._scale_y = float(ht.value) / 1280.0
+                if hasattr(lib, "nemu_disconnect"):
+                    lib.nemu_disconnect.argtypes = [ctypes.c_int]
+                    lib.nemu_disconnect.restype = None
 
                 lib.nemu_input_event_finger_touch_down.argtypes = [
                     ctypes.c_int,
@@ -149,20 +161,32 @@ class _NemuDirectTouch:
             except Exception as exc:
                 logger.debug("加载 %s 失败：%s", cand, exc)
 
-    def finger_down(self, finger_id: int, x720: float, y1280: float) -> None:
-        if not self.available:
-            return
-        nx = int(round(x720 * self._scale_x))
-        ny = int(round(y1280 * self._scale_y))
-        self._lib.nemu_input_event_finger_touch_down(self._handle, 0, int(finger_id), nx, ny)
+    def finger_down(self, finger_id: int, x720: float, y1280: float) -> bool:
+        with self._lock:
+            if not self.available or self._lib is None or self._handle <= 0:
+                return False
+            nx = int(round(x720 * self._scale_x))
+            ny = int(round(y1280 * self._scale_y))
+            ret = int(self._lib.nemu_input_event_finger_touch_down(self._handle, 0, int(finger_id), nx, ny))
+            if ret != 0:
+                logger.warning("nemu finger_down 返回错误码 %d，标记直连通道失效以便自动重连", ret)
+                self._close_unlocked()
+                return False
+            return True
 
-    def finger_up(self, finger_id: int) -> None:
-        if not self.available:
-            return
-        self._lib.nemu_input_event_finger_touch_up(self._handle, 0, int(finger_id))
+    def finger_up(self, finger_id: int) -> bool:
+        with self._lock:
+            if not self.available or self._lib is None or self._handle <= 0:
+                return False
+            ret = int(self._lib.nemu_input_event_finger_touch_up(self._handle, 0, int(finger_id)))
+            if ret != 0:
+                logger.warning("nemu finger_up 返回错误码 %d，标记直连通道失效", ret)
+                self._close_unlocked()
+                return False
+            return True
 
-    def close(self) -> None:
-        if self.available and self._lib is not None and self._handle > 0:
+    def _close_unlocked(self) -> None:
+        if self._lib is not None and self._handle > 0:
             try:
                 if hasattr(self._lib, "nemu_disconnect"):
                     self._lib.nemu_disconnect(self._handle)
@@ -170,6 +194,10 @@ class _NemuDirectTouch:
                 pass
         self.available = False
         self._handle = 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_unlocked()
 
 
 _SHARED_NEMU_LOCK = threading.Lock()
@@ -212,15 +240,19 @@ class FingerDragConfig:
 
 
 def release_game_touches(controller: Any, *, mumu_path: str | None = None) -> None:
-    """Explicitly lift both gameplay contacts, including after a child was killed."""
+    """Explicitly lift both gameplay contacts across both nemu_ipc and MaaFramework touch channels."""
     direct = _get_shared_nemu_direct_touch(mumu_path=mumu_path)
+    direct_ok = False
     if direct is not None and direct.available:
-        direct.finger_up(1)
-        direct.finger_up(2)
-    elif controller is not None:
+        r1 = direct.finger_up(1)
+        r2 = direct.finger_up(2)
+        direct_ok = bool(r1 and r2)
+    if controller is not None and hasattr(controller, "post_touch_up"):
         released = [controller.post_touch_up(contact).wait().succeeded for contact in (0, 1)]
-        if not all(released):
+        if not all(released) and not direct_ok:
             raise RuntimeError("无法确认模拟器触点已松开")
+    elif not direct_ok and controller is not None:
+        raise RuntimeError("无法确认模拟器触点已松开")
 
 
 class FingerDragController:
@@ -265,12 +297,12 @@ class FingerDragController:
         self._finger_x = self.config.anchor_x
         self._finger_y = self.config.anchor_y
         if self._direct is not None and self._direct.available:
-            self._direct.finger_down(1, self._finger_x, self._finger_y)
-            self._holding = True
-            return
+            if self._direct.finger_down(1, self._finger_x, self._finger_y):
+                self._holding = True
+                return
         if self._supports_touch:
-            self.controller.post_touch_down(0, int(self._finger_x), int(self._finger_y), 1).wait()
             self._holding = True
+            self.controller.post_touch_down(0, int(self._finger_x), int(self._finger_y), 1).wait()
 
     def move_delta(self, dx: float, dy: float) -> None:
         """按相对位移 (dx, dy) 平滑操控战机移动。"""
@@ -323,13 +355,21 @@ class FingerDragController:
         """用第二指触发护盾或爆弹，不打断主手指持续走位。"""
         xy = self.config.shield_xy if kind == "shield" else self.config.bomb_xy
         if self._direct is not None and self._direct.available:
-            self._direct.finger_down(2, xy[0], xy[1])
-            time.sleep(0.03)
-            self._direct.finger_up(2)
-        elif self._supports_touch:
-            self.controller.post_touch_down(1, xy[0], xy[1], 1).wait()
-            time.sleep(0.035)
-            self.controller.post_touch_up(1).wait()
+            if self._direct.finger_down(2, xy[0], xy[1]):
+                try:
+                    time.sleep(0.03)
+                finally:
+                    self._direct.finger_up(2)
+                return
+        if self._supports_touch:
+            try:
+                self.controller.post_touch_down(1, xy[0], xy[1], 1).wait()
+                time.sleep(0.035)
+            finally:
+                try:
+                    self.controller.post_touch_up(1).wait()
+                except Exception:
+                    pass
         else:
             self.controller.post_click(xy[0], xy[1]).wait()
 

@@ -12,12 +12,13 @@ from agent.actions.sweep_planner import _collect_ocr_boxes
 from agent.core.audit_logger import read_top_resources
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller
 
 TITLE = [110, 64, 495, 291]
 BOTTOM = [168, 1128, 380, 123]
 HOME_BUTTON = [565, 640, 155, 225]
 BACK_BUTTON = [535, 1170, 185, 110]
-NO_FEE = re.compile(r"入场费|报名费|需要门票|消耗钻石|花费钻石|确认购买")
+NO_FEE = re.compile(r"(?<!免)入场费|(?<!免)报名费|需要门票|消耗钻石|花费钻石|确认购买")
 CLOSED = re.compile(r"赛事已结束|比赛已结束|未到开赛时间|尚未开始|活动已结束|已被淘汰")
 
 
@@ -99,7 +100,7 @@ try:
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             params = json.loads(argv.custom_action_param or "{}")
             event = EVENTS[params["kind"]]
-            controller = context.tasker.controller
+            controller = get_controller(context)
             entered = False
             submitted = False
             result = "入口状态未确认"
@@ -205,28 +206,35 @@ try:
                         continue
                 if entered and submitted and "战前准备" in merged:
                     if _click(controller, items, r"匹\s*配|出\s*击", BOTTOM):
+                        allow_paid_revive = bool(params.get("allow_40_diamond_revive", False)) and SESSION.allows_spend(
+                            f"{event.task}_revive"
+                        )
                         outcome = run_single_battle(
                             context, controller=controller, mode=event.task,
                             wait_combat_start_seconds=45.0, battle_timeout_seconds=600.0,
-                            cfg=PilotConfig(), allow_40_revive=bool(params.get("allow_40_diamond_revive", True)),
+                            cfg=PilotConfig(), allow_40_revive=allow_paid_revive,
                         )
-                        if stop_requested():
+                        if stop_requested() or outcome.result == "awaiting_confirmation":
                             return False
                         if outcome.started and outcome.result in ("victory", "defeat", "settled", "returned_lobby"):
                             rounds, status = 1, "completed"
                         result = f"赛局 {outcome.result}，{outcome.note}"
                         if rounds and not event.group:
                             status, result = "incomplete", "已打完一场，争霸赛榜页未核实"
-                            for _ in range(6):
+                            for _ in range(20):
                                 if stop_requested():
                                     return False
-                                time.sleep(.6)
+                                time.sleep(.8)
                                 controller.post_screencap().wait()
                                 finish_items = _collect_ocr_boxes(context, controller.cached_image, r".+", [0, 0, 720, 1280])
                                 if verdict := _championship_verdict(finish_items):
                                     result, evidence = self._finish_championship(context, controller, finish_items, verdict)
                                     status = "completed"
                                     break
+                                if _dismiss_championship_prize(controller, finish_items):
+                                    continue
+                                if _claim_championship_prize(controller, finish_items):
+                                    continue
                         break
                 if CLOSED.search(merged):
                     result, status = "赛事当前不可开赛", "skipped"

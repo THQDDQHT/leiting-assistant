@@ -68,30 +68,29 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.transport != "stdio":
+        host_norm = (args.host or "").strip().lower()
+        tok = (args.token or "").strip()
+        if host_norm not in ("127.0.0.1", "localhost", "::1") and len(tok) < 16:
+            parser.error("监听非本机地址时必须提供至少 16 位的 --token / LEITING_MCP_TOKEN")
+
     use_file_log = args.transport != "stdio" and bool((args.log_file or "").strip())
     if use_file_log:
         _attach_rotating_file_logger(args.log_file)
 
     from agent.mcp_server import build_http_app, create_mcp_server
 
-    mcp = create_mcp_server()
+    mcp = create_mcp_server(prewarm_yolo=True)
     if args.transport == "stdio":
         mcp.run(transport="stdio")
-    elif args.transport == "streamable-http":
+    else:
         import uvicorn
 
-        app = build_http_app(mcp, bearer_token=args.token)
+        app = build_http_app(mcp, bearer_token=args.token, transport=args.transport, host=args.host)
         uvicorn_kwargs = {"host": args.host, "port": args.port, "log_level": "info"}
         if use_file_log:
             uvicorn_kwargs["log_config"] = None
         uvicorn.run(app, **uvicorn_kwargs)
-    else:
-        import uvicorn
-
-        uvicorn_kwargs = {"host": args.host, "port": args.port, "log_level": "info"}
-        if use_file_log:
-            uvicorn_kwargs["log_config"] = None
-        uvicorn.run(mcp.sse_app(), **uvicorn_kwargs)
     return 0
 
 

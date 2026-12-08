@@ -87,7 +87,7 @@
         "action": "DoNothing",
         "post_wait_freezes": 350,
         "next": [
-            "Overlimit_RunDirector"
+            "Overlimit_ParamTarget"
         ]
     },
     "Overlimit_RunDirector": {
@@ -186,7 +186,7 @@
         "action": "DoNothing",
         "post_wait_freezes": 350,
         "next": [
-            "Endless_RunDirector"
+            "Endless_ParamBlitz"
         ]
     },
     "Endless_RunDirector": {
@@ -204,7 +204,7 @@
             "buy_diamond_items": true,
             "target_item_count": 6,
             "battle_timeout_seconds": 360,
-            "allow_40_diamond_revive": true
+            "allow_40_diamond_revive": false
         },
         "next": [
             "Endless_Finish"
@@ -231,7 +231,7 @@
             "mode": "standalone_yolo",
             "battle_timeout_seconds": 360,
             "wait_combat_start_seconds": 30,
-            "allow_40_diamond_revive": true,
+            "allow_40_diamond_revive": false,
             "use_yolo": true,
             "yolo_target_fps": 30
         }
@@ -249,6 +249,11 @@
             "[JumpBack]Session_InitConfig",
             "[JumpBack]Popup_LoginQrRequired",
             "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
             "EndlessGroup_RunDirector"
         ]
     },
@@ -258,7 +263,7 @@
         "custom_action": "LtEndlessTournamentAction",
         "custom_action_param": {
             "kind": "group",
-            "allow_40_diamond_revive": true
+            "allow_40_diamond_revive": false
         },
         "next": [
             "EndlessGroup_Finish"
@@ -272,7 +277,10 @@
             "event": "task_completed",
             "task_name": "challenge_endless_group",
             "label": "无尽限时小组赛"
-        }
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
     },
     "Task_EndlessChampionship": {
         "recognition": "DirectHit",
@@ -287,6 +295,11 @@
             "[JumpBack]Session_InitConfig",
             "[JumpBack]Popup_LoginQrRequired",
             "[JumpBack]Popup_NetworkReconnect",
+            "[JumpBack]Popup_EventMatchLater",
+            "[JumpBack]Popup_RewardClaim",
+            "[JumpBack]Popup_ConfirmGeneric",
+            "[JumpBack]Popup_CloseX",
+            "[JumpBack]Popup_InterstellarCloseX",
             "EndlessChampionship_RunDirector"
         ]
     },
@@ -296,7 +309,7 @@
         "custom_action": "LtEndlessTournamentAction",
         "custom_action_param": {
             "kind": "championship",
-            "allow_40_diamond_revive": true
+            "allow_40_diamond_revive": false
         },
         "next": [
             "EndlessChampionship_Finish"
@@ -310,7 +323,10 @@
             "event": "task_completed",
             "task_name": "challenge_endless_championship",
             "label": "无尽争霸赛"
-        }
+        },
+        "next": [
+            "Router_EnsureHome"
+        ]
     },
     "Task_EvilArena": {
         "recognition": "DirectHit",
@@ -582,6 +598,61 @@
         },
         "next": [
             "Router_EnsureHome"
+        ]
+    },
+    "Overlimit_ParamTarget": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_overlimit"
+        },
+        "next": [
+            "Overlimit_ParamMaxTrial"
+        ]
+    },
+    "Overlimit_ParamMaxTrial": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_overlimit"
+        },
+        "next": [
+            "Overlimit_RunDirector"
+        ]
+    },
+    "Endless_ParamBlitz": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_endless"
+        },
+        "next": [
+            "Endless_ParamPrepItems"
+        ]
+    },
+    "Endless_ParamPrepItems": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_endless"
+        },
+        "next": [
+            "Endless_ParamRuns"
+        ]
+    },
+    "Endless_ParamRuns": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_endless"
+        },
+        "next": [
+            "Endless_RunDirector"
         ]
     }
 }

@@ -340,7 +340,7 @@ class MotionColorAutoLabeler:
         red_orange = (((h_ch <= 16) | (h_ch >= 166)) & (s_ch >= 160) & (v_ch >= 205)).astype(np.uint8) * 255
         red_orange[:PLAYFIELD_Y_TOP, :] = 0
         red_orange[PLAYFIELD_Y_BOT:, :] = 0
-        red_orange = cv2.morphologyEx(red_orange, cv2.MORPH_CLOSE, np.ones((5, 17), np.uint8))
+        red_orange = cv2.morphologyEx(red_orange, cv2.MORPH_CLOSE, np.ones((17, 5), np.uint8))
 
         contours, _ = cv2.findContours(red_orange, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         px, py = player_pos
@@ -431,8 +431,8 @@ class MotionColorAutoLabeler:
             cx, cy = x + 0.5 * bw, y + 0.5 * bh
             if _is_in_hud_mask(cx, cy):
                 continue
-            # 排除自机与左右双僚机翼展及尾部喷焰区（±165px×[-105, +145]）
-            if abs(cx - px) < 165.0 and -105.0 <= (cy - py) <= 145.0:
+            # 仅排除自机核心机身与极近喷焰区，避免在贴脸致命弹幕区制造 330x250px 训练盲区
+            if abs(cx - px) < 52.0 and -45.0 <= (cy - py) <= 65.0:
                 continue
             if any(abs(cx - p.cx) < p.w * 0.75 and abs(cy - p.cy) < p.h * 0.75 for p in powerups):
                 continue

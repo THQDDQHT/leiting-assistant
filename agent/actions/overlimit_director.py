@@ -18,6 +18,7 @@ from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_act
 from agent.core.ocr_utils import parse_progress_fraction
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,17 @@ DEFAULT_BREAKER_PATH = Path(__file__).resolve().parents[2] / "runtime" / "overli
 _SEASON_DATE_RE = re.compile(
     r"(\d{1,2}\s*月\s*\d{1,2}\s*日)\s*[-—–~至]+\s*(\d{1,2}\s*月\s*\d{1,2}\s*日)"
 )
+_STAGE_STATUS_NOISE_RE = re.compile(
+    r"(超限通关|普通通关|挑战目标|未完成挑战|已完成挑战|完成挑战|未通关|挑战成功|挑战失败|"
+    r"未完成|已完成|未挑战|未开启|已开启|申普通通|普通通|普通|超限|[-—:：·\s]+)"
+)
+
+
+def normalize_stage_key(raw: str) -> str:
+    """清洗超限关卡标题中的状态词与空白噪声，保证熔断账本与右墙去重键稳定一致。"""
+    text = unicodedata.normalize("NFKC", raw or "")
+    cleaned = _STAGE_STATUS_NOISE_RE.sub("", text)
+    return cleaned.strip()
 
 
 def parse_overlimit_season_dates(texts: Sequence[str]) -> tuple[str, str, str]:
@@ -77,16 +89,60 @@ class OverlimitBreakerLedger:
                     self.data["stages"] = {}
                 if not isinstance(self.data.get("board_max_slots"), dict):
                     self.data["board_max_slots"] = {}
+                self._deduplicate_stages()
         except Exception as exc:
             logger.warning("读取超限止损账本失败，将重新初始化 (%s): %s", self.path, exc)
+
+    def _deduplicate_stages(self) -> None:
+        """自动清洗并合并因历史 OCR 状态后缀（如『未完成挑战』）劈裂的同关记录。"""
+        raw_stages = self.data.get("stages") or {}
+        merged: dict[str, dict[str, Any]] = {}
+        for old_key, rec in raw_stages.items():
+            if not isinstance(rec, dict):
+                continue
+            board = str(rec.get("board") or (old_key.split(":", 1)[0] if ":" in old_key else ""))
+            raw_stage = str(rec.get("stage_key") or (old_key.split(":", 1)[1] if ":" in old_key else old_key))
+            norm = normalize_stage_key(raw_stage) or re.sub(r"\s+", "", raw_stage)
+            canon_key = f"{board}:{norm}"
+            existing = merged.get(canon_key)
+            if existing is None:
+                item = dict(rec)
+                item["board"] = board
+                item["stage_key"] = norm
+                item["paid_defeats"] = int(item.get("paid_defeats", 0))
+                item["cleared"] = bool(item.get("cleared", False))
+                item["circuit_broken"] = (
+                    (not item["cleared"]) and item["paid_defeats"] >= self.max_paid_defeats
+                )
+                merged[canon_key] = item
+            else:
+                existing["paid_defeats"] = max(
+                    int(existing.get("paid_defeats", 0)),
+                    int(rec.get("paid_defeats", 0)),
+                )
+                existing["cleared"] = bool(existing.get("cleared")) or bool(rec.get("cleared"))
+                existing["circuit_broken"] = (
+                    (not existing["cleared"]) and existing["paid_defeats"] >= self.max_paid_defeats
+                )
+                existing["last_try_date"] = max(
+                    str(existing.get("last_try_date") or ""),
+                    str(rec.get("last_try_date") or ""),
+                )
+                existing["last_free_try_date"] = max(
+                    str(existing.get("last_free_try_date") or ""),
+                    str(rec.get("last_free_try_date") or ""),
+                )
+        self.data["stages"] = merged
 
     def save(self) -> None:
         self.data["updated_at"] = datetime.now().isoformat(timespec="seconds")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(
             json.dumps(self.data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        tmp.replace(self.path)
 
     def sync_season(
         self,
@@ -139,10 +195,10 @@ class OverlimitBreakerLedger:
         return reset
 
     def _resolve_entry_key(self, board: str, stage_key: str) -> str:
-        norm = re.sub(r"\s+", "", stage_key or "")
+        norm = normalize_stage_key(stage_key) or re.sub(r"\s+", "", stage_key or "")
         exact = f"{board}:{norm}"
         stages: dict[str, Any] = self.data.setdefault("stages", {})
-        if exact in stages or len(norm) < 3:
+        if exact in stages or len(norm) < 2:
             return exact
         prefix = f"{board}:"
         best_key = exact
@@ -150,9 +206,13 @@ class OverlimitBreakerLedger:
         for k in stages:
             if not k.startswith(prefix):
                 continue
-            cand = k[len(prefix) :]
-            if len(cand) < 3:
+            cand = normalize_stage_key(k[len(prefix) :]) or k[len(prefix) :]
+            if len(cand) < 2:
                 continue
+            if norm == cand:
+                return k
+            if min(len(norm), len(cand)) >= 3 and (norm in cand or cand in norm):
+                return k
             ratio = difflib.SequenceMatcher(None, norm, cand).ratio()
             if ratio >= 0.75 and ratio > best_ratio:
                 best_ratio = ratio
@@ -194,7 +254,7 @@ class OverlimitBreakerLedger:
         free_breaker_attempt: bool,
         today: str,
     ) -> dict[str, Any]:
-        norm = re.sub(r"\s+", "", stage_key or "unknown")
+        norm = normalize_stage_key(stage_key) or re.sub(r"\s+", "", stage_key or "unknown")
         key = self._resolve_entry_key(board, norm)
         stages = self.data.setdefault("stages", {})
         rec = stages.get(key) or {
@@ -211,9 +271,11 @@ class OverlimitBreakerLedger:
             rec["cleared"] = True
             rec["circuit_broken"] = False
         elif full_paid_attempt:
+            rec["cleared"] = False
             rec["paid_defeats"] = int(rec.get("paid_defeats", 0)) + 1
             rec["circuit_broken"] = rec["paid_defeats"] >= self.max_paid_defeats
         elif free_breaker_attempt:
+            rec["cleared"] = False
             rec["last_free_try_date"] = today
         stages[key] = rec
         self.save()
@@ -300,6 +362,7 @@ try:
 
         def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
             param = json.loads(argv.custom_action_param or "{}") or {}
+            param.update(SESSION.consume_task_params("challenge_overlimit"))
             boards: Sequence[str] = param.get(
                 "boards", ["draco", "cygnus", "pegasus", "andromeda"]
             )
@@ -317,7 +380,7 @@ try:
             breaker = OverlimitBreakerLedger(max_paid_defeats=max_paid_defeats_per_stage)
             season_synced = False
 
-            controller = context.tasker.controller
+            controller = get_controller(context)
             purchases_used = 0
             battles_done = 0
             wins_total = 0
@@ -356,7 +419,12 @@ try:
                     breaker.sync_season(season_info, hub_slots_snapshot)
                     season_synced = True
 
-                current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                current_slots_opt = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                if current_slots_opt is None:
+                    failed_boards.append(display_name)
+                    SESSION.add_note(f"超限-{display_name}：未能读清总览进度，保守跳过防误刷")
+                    continue
+                current_slots = current_slots_opt
                 breaker.sync_season(("", "", ""), {board: current_slots})
                 plan = plan_station_runs(
                     board=board,
@@ -404,7 +472,9 @@ try:
                         return False
                     # 返回总览核对真实「完成挑战: X/12」，绝不盲花 200 钻
                     self._exit_station_to_hub(context, controller)
-                    current_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                    updated_slots = self._read_hub_progress(context, controller, progress_roi, stages_per_board * 2)
+                    if updated_slots is not None:
+                        current_slots = updated_slots
 
                 # 阶段 2：若仍未达到目标槽位，进入打当前已开放的「超限挑战」
                 overlimit_wins = 0
@@ -443,12 +513,16 @@ try:
                         if any(record.status == "pending" for record in SESSION.spend_records):
                             return False
                         self._exit_station_to_hub(context, controller)
-                        current_slots = self._read_hub_progress(
+                        updated_slots = self._read_hub_progress(
                             context, controller, progress_roi, stages_per_board * 2
                         )
-                        breaker.sync_season(("", "", ""), {board: current_slots})
+                        if updated_slots is not None:
+                            current_slots = updated_slots
+                            breaker.sync_season(("", "", ""), {board: current_slots})
                         if stopped_reason:
                             SESSION.add_note(f"超限-{display_name}：{stopped_reason}")
+                    else:
+                        failed_boards.append(display_name)
 
                 if current_slots < target_slots and not (normal_locked or ol_locked) and stopped_reason:
                     failed_boards.append(display_name)
@@ -536,15 +610,25 @@ try:
                     controller.post_click(654, 412).wait()
                     time.sleep(0.8)
                     continue
-                # 清理弹窗或返回
-                pop = _collect_ocr_boxes(
-                    context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|知道了", [100, 660, 560, 520]
-                )
-                if pop:
-                    x, y, w, h, _ = pop[0]
-                    controller.post_click(x + w // 2, y + h // 2).wait()
-                    time.sleep(0.8)
-                    continue
+                # 清理安全弹窗或返回（严禁在含付费/双键确认框上点确认）
+                body_txts, _ = ocr_region_texts(context, img, [50, 280, 620, 440])
+                all_btns = _collect_ocr_boxes(context, img, ".+", [60, 620, 600, 520])
+                if screen_has_spend_risk(body_txts, image=img):
+                    cancel = _collect_ocr_boxes(context, img, "^取\\s*消$|放弃|关闭", [60, 620, 320, 260])
+                    if cancel:
+                        x, y, w, h, _ = cancel[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(0.8)
+                        continue
+                elif is_modal_safe_to_confirm(body_txts, image=img, all_boxes=all_btns):
+                    pop = _collect_ocr_boxes(
+                        context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|知道了", [100, 660, 560, 520]
+                    )
+                    if pop:
+                        x, y, w, h, _ = pop[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(0.8)
+                        continue
                 back = _collect_ocr_boxes(context, img, "返\\s*回", [540, 1170, 180, 110])
                 if back:
                     x, y, w, h, _ = back[0]
@@ -555,11 +639,16 @@ try:
             return False
 
         @staticmethod
-        def _read_hub_progress(context: Any, controller: Any, roi: list[int], max_total: int) -> int:
-            controller.post_screencap().wait()
-            texts, _ = ocr_region_texts(context, controller.cached_image, roi)
-            frac = parse_progress_fraction(" ".join(texts), max_total=max_total)
-            return frac.current if frac is not None else 0
+        def _read_hub_progress(context: Any, controller: Any, roi: list[int], max_total: int) -> int | None:
+            for idx in range(2):
+                if idx > 0:
+                    time.sleep(0.35)
+                controller.post_screencap().wait()
+                texts, _ = ocr_region_texts(context, controller.cached_image, roi)
+                frac = parse_progress_fraction(" ".join(texts), max_total=max_total)
+                if frac is not None:
+                    return frac.current
+            return None
 
         @staticmethod
         def _enter_station(
@@ -607,13 +696,15 @@ try:
                     controller.post_click(654, 412).wait()
                     time.sleep(0.8)
                     continue
-                # 若仍在结算页（「继续」），先点「继续」返回关卡页
-                cont = _collect_ocr_boxes(context, img, "^继\\s*续$|^确\\s*定$|^确\\s*认$|^领\\s*取$", [160, 960, 400, 220])
-                if cont:
-                    x, y, w, h, _ = cont[0]
-                    controller.post_click(x + w // 2, y + h // 2).wait()
-                    time.sleep(1.1)
-                    continue
+                # 若仍在结算页（「继续」），先确认无付费风险再点击返回关卡页
+                exit_body, _ = ocr_region_texts(context, img, [50, 280, 620, 440])
+                if not screen_has_spend_risk(exit_body, image=img):
+                    cont = _collect_ocr_boxes(context, img, "^继\\s*续$|^确\\s*定$|^确\\s*认$|^领\\s*取$", [160, 960, 400, 220])
+                    if cont:
+                        x, y, w, h, _ = cont[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(1.1)
+                        continue
                 back = _collect_ocr_boxes(context, img, "返\\s*回", [540, 1170, 180, 110])
                 if back:
                     x, y, w, h, _ = back[0]
@@ -625,12 +716,17 @@ try:
 
         @staticmethod
         def _read_stage_header(context: Any, img: Any) -> tuple[str, bool, bool]:
-            """读取关卡详情页左上角标题栏（如『银河残响 普通通关』），返回 (关卡名key, 普通已通关, 超限已通关)。"""
+            """读取关卡详情页左上角标题栏（如『银河残响 普通通关』），返回 (规范化关卡名key, 普通已通关, 超限已通关)。"""
             texts, _ = ocr_region_texts(context, img, [75, 200, 270, 65])
-            raw = "".join(t.strip() for t in texts if t)
+            raw = unicodedata.normalize("NFKC", "".join(t.strip() for t in texts if t))
             overlimit_cleared = "超限通关" in raw
             normal_cleared = ("普通通关" in raw) or overlimit_cleared
-            stage_key = re.sub(r"(超限通关|普通通关|未通关|[-—:：·\s]+)", "", raw)
+            name_parts: list[str] = []
+            for t in texts:
+                cleaned = normalize_stage_key(t)
+                if cleaned:
+                    name_parts.append(cleaned)
+            stage_key = normalize_stage_key("".join(name_parts) if name_parts else raw)
             return stage_key, normal_cleared, overlimit_cleared
 
         def _run_station_normal_phase(
@@ -718,7 +814,9 @@ try:
                 if outcome.started:
                     self._wait_return_to_station_detail(context, controller)
                     battles += 1
-                    if outcome.result != "defeat":
+                    controller.post_screencap().wait()
+                    _, post_norm_cleared, _ = self._read_stage_header(context, controller.cached_image)
+                    if outcome.result == "victory" or post_norm_cleared:
                         wins += 1
                 else:
                     # 未能开战（例如关卡锁住或异常弹窗），不要乱点 (360, 1120)，直接跳出防空耗
@@ -839,26 +937,38 @@ try:
                         effective_stage_id = stage_key
                         visited_stages.add(stage_key)
                         stage_broken = bool(breaker and breaker.is_broken(board, effective_stage_id))
+                        if stage_broken and (
+                            not allow_free_retry_after_break
+                            or (breaker and breaker.already_free_tried_today(board, effective_stage_id, active_today))
+                        ):
+                            controller.post_click(654, 412).wait()
+                            time.sleep(0.7)
+                            self._last_skipped_broken += 1
+                            logger.info(
+                                "超限站点 %s 关卡 [%s] 延迟核名命中本期熔断且今日已免费试打，跳过",
+                                display_name,
+                                effective_stage_id,
+                            )
+                            continue
 
                 effective_use_max = bool(
                     not stage_broken
                     and use_max_trial
                     and SESSION.allows_spend(f"overlimit_max_{board}")
-                    and SESSION.config.diamond_budget >= max_trial_cost
+                    and SESSION.diamonds_remaining_budget >= max_trial_cost
                 )
                 already_unlocked = False
                 used_max_gear = False
+                bought_max_this_stage = False
 
                 if effective_use_max:
-                    # 若本关此前已购买/启用 MAX 试用（或底部已无 200 钻购买价），直接点「挑战」开战，绝不重复扣 200 钻
+                    # 仅在明确读到正面的已激活/已试用标签时才跳过购买，防止单帧漏识 200 误判已解锁
                     controller.post_screencap().wait()
                     trial_bar, _ = ocr_region_texts(context, controller.cached_image, [30, 890, 660, 115])
-                    price_txts, _ = ocr_region_texts(context, controller.cached_image, [485, 905, 195, 90])
                     trial_merged = "".join(trial_bar).replace(" ", "")
-                    price_merged = "".join(price_txts).replace(" ", "")
                     already_unlocked = any(
                         k in trial_merged for k in ("已激活", "已购买", "已试用", "试用中", "已启用", "取消试用")
-                    ) or (str(max_trial_cost) not in price_merged and "试用" in trial_merged)
+                    )
                     if not already_unlocked:
                         if purchases >= remaining_purchase_budget:
                             controller.post_click(654, 412).wait()
@@ -882,8 +992,11 @@ try:
                             time.sleep(0.7)
                             stopped_reason = f"第 {stage_idx + 1} 关 MAX 护栏未通过：{reason}"
                             logger.warning("超限站点 %s %s，跳过本关继续后续关卡", display_name, stopped_reason)
+                            if any(r.status == "pending" for r in SESSION.spend_records):
+                                break
                             continue
                         purchases += 1
+                        bought_max_this_stage = True
                     used_max_gear = True
 
                     # 买完（或已拥有）MAX 试用后，若仍停在「超限挑战」弹窗，必须点击中间黄色「挑战」(360, 800) 开战！
@@ -893,6 +1006,11 @@ try:
                         cx, cy, cw, ch, _ = ch_hits[0]
                         controller.post_click(cx + cw // 2, cy + ch // 2).wait()
                         time.sleep(1.5)
+                    else:
+                        hdr_still, _ = ocr_region_texts(context, controller.cached_image, [180, 360, 360, 95])
+                        if "超限挑战" in "".join(hdr_still):
+                            controller.post_click(359, 796).wait()
+                            time.sleep(1.5)
                     self._click_optional_start_confirm(context, controller)
                 else:
                     # 止损熔断态或不花钻模式：绝不买 200 钻 MAX，直接点弹窗中间「挑战」（若此前已激活 MAX 则自动 0 钻沿用）
@@ -946,7 +1064,16 @@ try:
                 if outcome.started:
                     self._wait_return_to_station_detail(context, controller)
                     battles += 1
-                    cleared_now = outcome.result != "defeat"
+                    controller.post_screencap().wait()
+                    _, _, post_ol_cleared = self._read_stage_header(context, controller.cached_image)
+                    right_after, _ = ocr_region_texts(context, controller.cached_image, [365, 840, 330, 290])
+                    right_after_ok = any(k in "".join(right_after) for k in ("已完成", "已通过", "已领取", "挑战成功", "已通关"))
+                    cleared_now = bool(outcome.result == "victory" or post_ol_cleared or right_after_ok)
+                    paid_attempt_now = bool(
+                        not stage_broken
+                        and outcome.result in ("defeat", "timeout", "settled")
+                        and (bought_max_this_stage or used_max_gear or effective_40_revive)
+                    )
                     if cleared_now:
                         wins += 1
                     if breaker is not None:
@@ -954,11 +1081,11 @@ try:
                             board,
                             effective_stage_id,
                             cleared=cleared_now,
-                            full_paid_attempt=bool(not stage_broken and used_max_gear and effective_40_revive),
+                            full_paid_attempt=paid_attempt_now,
                             free_breaker_attempt=stage_broken,
                             today=active_today,
                         )
-                        if not cleared_now and not stage_broken and used_max_gear and effective_40_revive:
+                        if not cleared_now and paid_attempt_now:
                             cnt = int(rec.get("paid_defeats", 0))
                             if rec.get("circuit_broken"):
                                 SESSION.add_note(
@@ -984,10 +1111,11 @@ try:
                 if stop_requested():
                     break
                 controller.post_screencap().wait()
+                cur_img = controller.cached_image
                 # 仅在弹窗按钮区 (y >= 680) 精确匹配整词按钮标签，避免命中正文「是否以预设方案继续出击？」(y≈636)
                 hits = _collect_ocr_boxes(
                     context,
-                    controller.cached_image,
+                    cur_img,
                     "^继\\s*续\\s*战\\s*斗$|^继\\s*续\\s*出\\s*击$|^直\\s*接\\s*出\\s*击$|^仍\\s*要\\s*挑\\s*战$|^确\\s*定$|^确\\s*认$|^开\\s*始\\s*挑\\s*战$|^出\\s*击$",
                     [40, 680, 640, 400],
                 )
@@ -995,6 +1123,11 @@ try:
                     break
                 hits.sort(key=lambda b: (0 if "继续战斗" in b[4].replace(" ", "") else 1, -b[1]))
                 x, y, w, h, txt = hits[0]
+                if re.fullmatch(r"确定|确认", txt.replace(" ", "")):
+                    body_txts, _ = ocr_region_texts(context, cur_img, [50, 300, 620, 400])
+                    if screen_has_spend_risk(body_txts, image=cur_img):
+                        logger.warning("超限开战确认检测到扣钻风险，拒绝点击「%s」", txt)
+                        break
                 logger.info("超限开战确认弹窗点击：%s @ (%d, %d)", txt, x + w // 2, y + h // 2)
                 controller.post_click(x + w // 2, y + h // 2).wait()
                 time.sleep(1.3)
@@ -1009,14 +1142,17 @@ try:
                 img = controller.cached_image
                 if _collect_ocr_boxes(context, img, "普通挑战|超限挑战", [140, 1135, 440, 105]):
                     return
-                btn = _collect_ocr_boxes(
-                    context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|领取奖励|知道了", [100, 660, 560, 520]
-                )
-                if btn:
-                    x, y, w, h, _ = btn[0]
-                    controller.post_click(x + w // 2, y + h // 2).wait()
-                    time.sleep(1.1)
-                    continue
+                wait_body, _ = ocr_region_texts(context, img, [50, 280, 620, 440])
+                wait_btns = _collect_ocr_boxes(context, img, ".+", [60, 620, 600, 520])
+                if is_modal_safe_to_confirm(wait_body, image=img, all_boxes=wait_btns):
+                    btn = _collect_ocr_boxes(
+                        context, img, "^确\\s*定$|^确\\s*认$|^继\\s*续$|^领\\s*取$|领取奖励|知道了", [100, 660, 560, 520]
+                    )
+                    if btn:
+                        x, y, w, h, _ = btn[0]
+                        controller.post_click(x + w // 2, y + h // 2).wait()
+                        time.sleep(1.1)
+                        continue
                 if step % 2 == 0:
                     controller.post_click(360, 1120).wait()
                 time.sleep(1.0)

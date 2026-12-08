@@ -36,6 +36,8 @@ class DodgeConfig:
     # 生存紧急阈值（当最优可达点仍面临极高碰撞威胁时开盾或交爆弹）
     panic_threat_threshold: float = 22.0
     low_hp_bomb_threshold: float = 0.48
+    shield_enabled: bool = True
+    bomb_enabled: bool = True
     shield_cooldown_s: float = 10.0
     bomb_cooldown_s: float = 12.0
     max_bombs_per_life: int = 4
@@ -58,6 +60,7 @@ class _TrackEntry:
     last_ts: float
     conf: float
     vel_samples: int = 0
+    is_own_fire: bool = False
 
 
 class BulletVelocityTracker:
@@ -123,26 +126,34 @@ class BulletVelocityTracker:
                 raw_vy = (cy - tr.cy) / dt
                 raw_vx = max(-self.max_speed, min(self.max_speed, raw_vx))
                 raw_vy = max(-self.max_speed, min(self.max_speed, raw_vy))
-                if tr.vel_samples == 0:
+                is_dup_frame = tr.vel_samples == 0 and dt < 0.03 and abs(cx - tr.cx) < 0.5 and abs(cy - tr.cy) < 0.5
+                if is_dup_frame:
+                    vx, vy = tr.vx, tr.vy
+                    vel_samples = 0
+                elif tr.vel_samples == 0:
                     # 首次测得真实帧间位移时直接采纳，不被默认先验拖偏
                     vx, vy = raw_vx, raw_vy
+                    vel_samples = 1
                 else:
                     vx = self.vel_ema * raw_vx + (1.0 - self.vel_ema) * tr.vx
                     vy = self.vel_ema * raw_vy + (1.0 - self.vel_ema) * tr.vy
-                vel_samples = tr.vel_samples + 1
+                    vel_samples = tr.vel_samples + 1
                 tid = tr.track_id
+                prev_own_fire = tr.is_own_fire
             else:
                 tid = self._next_id
                 self._next_id += 1
                 vx = 0.0
                 vy = self.default_vy
                 vel_samples = 0
+                prev_own_fire = False
 
-            # 物理安全复核：若某目标正在玩家正上方高速向上飞行，极可能是自家导弹/激光误检，忽略之
+            # 物理安全复核：保留己方上行火力轨迹但打标 is_own_fire，避免偶数帧重新生成向下先验闪烁误躲
+            own_fire = prev_own_fire and vy < -120.0
             if player_pos is not None:
                 px, py = player_pos
                 if vy < -320.0 and cy < py + 20.0 and abs(cx - px) < 62.0:
-                    continue
+                    own_fire = True
 
             entry = _TrackEntry(
                 track_id=tid,
@@ -154,19 +165,21 @@ class BulletVelocityTracker:
                 last_ts=timestamp,
                 conf=det.conf,
                 vel_samples=vel_samples,
+                is_own_fire=own_fire,
             )
             new_tracks.append(entry)
-            tracked_out.append(
-                TrackedBullet(
-                    track_id=tid,
-                    cx=cx,
-                    cy=cy,
-                    radius=rad,
-                    vx=vx,
-                    vy=vy,
-                    conf=det.conf,
+            if not own_fire:
+                tracked_out.append(
+                    TrackedBullet(
+                        track_id=tid,
+                        cx=cx,
+                        cy=cy,
+                        radius=rad,
+                        vx=vx,
+                        vy=vy,
+                        conf=det.conf,
+                    )
                 )
-            )
 
         self._tracks = new_tracks
         return tracked_out
@@ -276,23 +289,31 @@ class SafetyGridDodgePlanner:
         py = min(cfg.y_max, max(cfg.y_min, float(state.player_pos[1])))
 
         candidates = self._build_candidates(px, py)
-        threat = self._evaluate_threat(candidates, state)
+        origin = np.array([[px, py]], dtype=np.float32)
 
-        # 路径中点穿弹惩罚：避免横穿子弹去对岸
-        mids = 0.5 * (candidates + np.array([[px, py]], dtype=np.float32))
+        # 对所有候选点先截断到单帧真实可达步长 max_step_px，评估实际落点与路径中点威胁，杜绝盲追远点撞弹墙
+        deltas = candidates - origin
+        raw_dist = np.sqrt(deltas[:, 0] ** 2 + deltas[:, 1] ** 2 + 1e-6)
+        step_scale = np.minimum(1.0, cfg.max_step_px / raw_dist).astype(np.float32)
+        step_pts = origin + deltas * step_scale[:, None]
+
+        goal_threat = self._evaluate_threat(candidates, state)
+        step_threat = self._evaluate_threat(step_pts, state)
+        mids = 0.5 * (step_pts + origin)
         mid_threat = self._evaluate_threat(mids, state)
+        effective_threat = np.maximum(step_threat, 0.65 * goal_threat)
 
         # 角落/边缘惩罚与纵深偏好
-        edge_dist = np.minimum(candidates[:, 0] - cfg.x_min, cfg.x_max - candidates[:, 0])
+        edge_dist = np.minimum(step_pts[:, 0] - cfg.x_min, cfg.x_max - step_pts[:, 0])
         wall_pen = cfg.wall_penalty * np.exp(-np.maximum(0.0, edge_dist) / 38.0)
-        y_pen = 0.0045 * np.abs(candidates[:, 1] - cfg.preferred_y)
+        y_pen = 0.0045 * np.abs(step_pts[:, 1] - cfg.preferred_y)
 
         # 移动代价（当前已安全时抑制乱晃）
         move_dist = np.sqrt((candidates[:, 0] - px) ** 2 + (candidates[:, 1] - py) ** 2 + 1e-4)
         move_pen = cfg.move_cost_weight * move_dist
 
         # 战术奖励（仅在低威胁处积极生效，高威胁时自动衰减让位保命）
-        safety_gate = np.exp(-threat / 6.0)
+        safety_gate = np.exp(-effective_threat / 6.0)
         reward = np.zeros(candidates.shape[0], dtype=np.float32)
 
         for pwr in state.powerups:
@@ -311,14 +332,15 @@ class SafetyGridDodgePlanner:
             dx_enemy = np.abs(candidates[:, 0] - primary.cx)
             reward += cfg.enemy_align_reward * np.exp(-dx_enemy / 110.0)
 
-        total_cost = threat + 0.45 * mid_threat + wall_pen + y_pen + move_pen - safety_gate * reward
+        total_cost = effective_threat + 0.50 * mid_threat + wall_pen + y_pen + move_pen - safety_gate * reward
 
-        # 优先考虑 1~2 步可达范围内的安全落点，再兼顾全局大转移
+        # 优先考虑单帧真实可达落点安全，再兼顾全局大转移
         best_idx = int(np.argmin(total_cost))
-        goal_x = float(candidates[best_idx, 0])
-        goal_y = float(candidates[best_idx, 1])
-        best_threat = float(threat[best_idx])
-        cur_threat = float(threat[0])  # candidate[0] 恒为当前位置 (px, py)
+        goal_x = float(step_pts[best_idx, 0])
+        goal_y = float(step_pts[best_idx, 1])
+        best_threat = float(step_threat[best_idx])
+        reachable_min_threat = float(np.min(step_threat))
+        cur_threat = float(step_threat[0])  # candidate[0] 恒为当前位置 (px, py)
 
         raw_dx = goal_x - px
         raw_dy = goal_y - py
@@ -326,24 +348,22 @@ class SafetyGridDodgePlanner:
         if step_len < cfg.deadzone_px and cur_threat < 2.5:
             dx, dy = 0.0, 0.0
             tx, ty = px, py
-        elif step_len > cfg.max_step_px:
-            scale = cfg.max_step_px / step_len
-            dx, dy = raw_dx * scale, raw_dy * scale
-            tx, ty = px + dx, py + dy
         else:
             dx, dy = raw_dx, raw_dy
             tx, ty = goal_x, goal_y
 
-        # 紧急保命决策：被弹幕封死无路可躲，或低血量高威胁 -> 优先开盾，次选爆弹
+        # 紧急保命决策：所有可达落点均被弹幕封死，或低血量高威胁 -> 优先开盾，次选爆弹
         now = state.timestamp
         trigger_shield = False
         trigger_bomb = False
-        shield_ready = (now - self.last_shield_ts) >= cfg.shield_cooldown_s
+        shield_ready = cfg.shield_enabled and (now - self.last_shield_ts) >= cfg.shield_cooldown_s
         bomb_ready = (
-            self.bombs_used_this_life < cfg.max_bombs_per_life
+            cfg.bomb_enabled
+            and cfg.max_bombs_per_life > 0
+            and self.bombs_used_this_life < cfg.max_bombs_per_life
             and (now - self.last_bomb_ts) >= cfg.bomb_cooldown_s
         )
-        trapped = best_threat >= cfg.panic_threat_threshold and cur_threat >= cfg.panic_threat_threshold
+        trapped = reachable_min_threat >= cfg.panic_threat_threshold and cur_threat >= cfg.panic_threat_threshold
         low_hp_danger = state.hp_ratio <= cfg.low_hp_bomb_threshold and cur_threat >= 8.0
 
         reason = "巡航输出"

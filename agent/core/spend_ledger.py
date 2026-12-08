@@ -101,7 +101,16 @@ class SharedSpendLedger:
             else:
                 connection.execute("DELETE FROM spend WHERE reservation_id = ? AND status = 'pending'", (reservation_id,))
 
-    def reconcile(self, reservation_id: str, actual_amount: int, reason: str | None = None) -> None:
+    def pending_records(self) -> list[SpendRecord]:
+        with self._connect() as connection:
+            return [
+                SpendRecord(*row)
+                for row in connection.execute(
+                    "SELECT * FROM spend WHERE status = 'pending' ORDER BY rowid"
+                )
+            ]
+
+    def reconcile(self, reservation_id: str, actual_amount: int, reason: str | None = None) -> tuple[int, str] | None:
         actual = int(actual_amount)
         if actual < 0:
             raise ValueError(f"实扣金额不能为负数: {actual}")
@@ -112,7 +121,7 @@ class SharedSpendLedger:
                 (reservation_id,),
             ).fetchone()
             if row is None:
-                return
+                return None
             reserved_amount, status = int(row[0]), str(row[1])
             if actual > reserved_amount:
                 raise ValueError(f"实扣金额 {actual} 超过预留金额 {reserved_amount}")
@@ -122,9 +131,11 @@ class SharedSpendLedger:
                         "DELETE FROM spend WHERE reservation_id = ? AND status = 'pending'",
                         (reservation_id,),
                     )
-                return
+                    return 0, "cancelled"
+                return reserved_amount, status
             connection.execute(
                 "UPDATE spend SET amount = ?, reason = COALESCE(?, reason), status = 'confirmed' "
                 "WHERE reservation_id = ?",
                 (actual, reason, reservation_id),
             )
+            return actual, "confirmed"

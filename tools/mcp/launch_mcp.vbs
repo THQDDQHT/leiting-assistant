@@ -3,7 +3,29 @@
 Option Explicit
 
 Function Quote(text)
-    Quote = Chr(34) & text & Chr(34)
+    Dim s, escaped, i, ch, bsCount
+    s = CStr(text)
+    escaped = ""
+    bsCount = 0
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        If ch = "\" Then
+            bsCount = bsCount + 1
+        ElseIf ch = Chr(34) Then
+            escaped = escaped & String(bsCount * 2 + 1, "\") & Chr(34)
+            bsCount = 0
+        Else
+            If bsCount > 0 Then
+                escaped = escaped & String(bsCount, "\")
+                bsCount = 0
+            End If
+            escaped = escaped & ch
+        End If
+    Next
+    If bsCount > 0 Then
+        escaped = escaped & String(bsCount * 2, "\")
+    End If
+    Quote = Chr(34) & escaped & Chr(34)
 End Function
 
 Dim sh, fso, scriptDir, root, pyExe, entryScript, extra, i, cmd, rc

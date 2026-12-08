@@ -12,6 +12,7 @@ from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_act
 from agent.core.combat_hud import battle_badge_visible_bgr
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.combat_hud_reco import DEFAULT_PLAYER_HP_ROI, detect_player_hp_bar_present_bgr
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
@@ -53,9 +54,11 @@ def _is_void_combat_or_loading(context: Any, img: Any) -> bool:
         return True
     mid, _ = ocr_region_texts(context, img, [40, 160, 640, 960])
     merged = "".join(mid)
-    if any(k in merged for k in ("挑战获得奖励", "伤害统计", "群星意志", "黯域共鸣")):
+    if any(k in merged for k in ("挑战获得奖励", "伤害统计", "虚空", "虛空", "队伍", "集结战斗", "快速加入")):
+        return False
+    if "黯域共鸣" in merged or "加载中" in merged:
         return True
-    if "%" in merged and not any(k in merged for k in ("虚空", "虛空", "队伍", "集结战斗")):
+    if re.search(r"(?:^|\D)(?:100|[1-9]?\d)%", merged) and not any(k in merged for k in ("加成", "攻击", "血量", "暴击", "概率")):
         return True
     return False
 
@@ -200,7 +203,7 @@ def _dismiss_void_popups(context: Any, controller: Any, max_steps: int = 6) -> N
         if _is_void_rift_hub(context, img):
             return
         body, _ = ocr_region_texts(context, img, [60, 320, 600, 380])
-        if any(k in "".join(body) for k in ("钻石", "购买", "充值", "98元", "18元", "6元")):
+        if screen_has_spend_risk(body, image=img) or any(k in "".join(body) for k in ("98元", "18元", "6元")):
             cancel = _collect_ocr_boxes(context, img, "取\\s*消", [60, 620, 320, 260])
             if cancel:
                 cx, cy, cw, ch, _ = cancel[0]
@@ -208,17 +211,26 @@ def _dismiss_void_popups(context: Any, controller: Any, max_steps: int = 6) -> N
                 time.sleep(0.8)
                 continue
             break
-        btn = _collect_ocr_boxes(
+        safe_btn = _collect_ocr_boxes(
             context,
             img,
-            r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$|返回队伍|点击屏幕继续|知道了",
+            r"^领\s*取$|^继\s*续$|返回队伍|点击屏幕继续|知道了",
             [80, 660, 580, 560],
         )
-        if btn:
-            bx, by, bw, bh, _ = btn[0]
+        if safe_btn:
+            bx, by, bw, bh, _ = safe_btn[0]
             controller.post_click(bx + bw // 2, by + bh // 2).wait()
             time.sleep(0.9)
             continue
+        conf_btn = _collect_ocr_boxes(context, img, r"^确\s*定$|^确\s*认$", [80, 660, 580, 560])
+        if conf_btn:
+            all_btns = _collect_ocr_boxes(context, img, r"^取\s*消$|^确\s*定$|^确\s*认$", [60, 620, 600, 320])
+            if is_modal_safe_to_confirm(body, image=img, all_boxes=all_btns):
+                bx, by, bw, bh, _ = conf_btn[0]
+                controller.post_click(bx + bw // 2, by + bh // 2).wait()
+                time.sleep(0.9)
+                continue
+            break
         mid, _ = ocr_region_texts(context, img, [80, 180, 560, 520])
         if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "战斗胜利", "战斗失败", "讨伐成功", "讨伐结束")):
             controller.post_click(360, 1100).wait()
@@ -242,6 +254,8 @@ def _claim_key_workshop_free_gift(context: Any, controller: Any) -> str:
     controller.post_click(75, 1230).wait()
     opened = False
     for _ in range(4):
+        if stop_requested():
+            return "收到停止指令"
         time.sleep(0.75)
         controller.post_screencap().wait()
         hdr, _ = ocr_region_texts(context, controller.cached_image, [10, 95, 360, 110])
@@ -294,6 +308,8 @@ def _claim_expedition_pass_free(context: Any, controller: Any) -> int:
     img = None
     opened = False
     for _ in range(4):
+        if stop_requested():
+            return 0
         time.sleep(0.75)
         controller.post_screencap().wait()
         img = controller.cached_image
@@ -315,6 +331,9 @@ def _claim_expedition_pass_free(context: Any, controller: Any) -> int:
                 break
             controller.post_screencap().wait()
             cur = controller.cached_image
+            t_hdr, _ = ocr_region_texts(context, cur, [180, 120, 360, 110])
+            if "任务" not in "".join(t_hdr):
+                break
             claim_hits = _collect_ocr_boxes(context, cur, "^领\\s*取$|一键领取", [460, 220, 240, 860])
             active = next(
                 (h for h in claim_hits if is_orange_button_active_bgr(cur, [h[0] - 25, h[1] - 18, h[2] + 50, h[3] + 36])),
@@ -371,7 +390,7 @@ try:
             max_battles = max(0, int(param.get("max_battles_per_run", 6)))
             match_wait_s = float(param.get("match_wait_seconds", 60.0))
             battle_timeout_s = float(param.get("battle_timeout_seconds", 240.0))
-            controller = context.tasker.controller
+            controller = get_controller(context)
 
             controller.post_screencap().wait()
             img = controller.cached_image
@@ -440,11 +459,19 @@ try:
                     )
                     if prep_state != "ready_combat":
                         if prep_state == "timeout":
-                            # 超时未凑齐开战：关闭队伍列表或离开队伍回主页
+                            # 超时未凑齐开战：先关队伍列表弹窗 X，再离开队伍回主页
                             controller.post_screencap().wait()
+                            cur_to = controller.cached_image
+                            close_modal = _collect_ocr_boxes(context, cur_to, "^[xX×]$", [600, 140, 100, 95])
+                            if close_modal:
+                                mx, my, mw, mh, _ = close_modal[0]
+                                controller.post_click(mx + mw // 2, my + mh // 2).wait()
+                                time.sleep(0.8)
+                                controller.post_screencap().wait()
+                                cur_to = controller.cached_image
                             leave = _collect_ocr_boxes(
                                 context,
-                                controller.cached_image,
+                                cur_to,
                                 "离开队伍|取消匹配|返回",
                                 [120, 960, 580, 310],
                             )
@@ -520,7 +547,13 @@ try:
                 f"远征令免费领奖 {pass_claimed} 次{note_tag}"
             )
             got_free = "领取成功" in workshop_status or pass_claimed > 0
-            status = "completed" if (got_free or battles_done > 0) else "skipped"
+            had_error = stop_requested() or ("未能进入" in crusade_note) or ("超时" in crusade_note)
+            if had_error:
+                status = "incomplete"
+            elif got_free or battles_done > 0:
+                status = "completed"
+            else:
+                status = "skipped"
             SESSION.add_note(f"虚空裂隙：{msg}")
             SESSION.update_task_evidence(
                 TASK,

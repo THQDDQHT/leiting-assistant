@@ -18,6 +18,7 @@ REGISTERED_RECOGNITIONS = (
 
 REGISTERED_ACTIONS = (
     "LtSessionInitAction",
+    "LtTaskParamAction",
     "LtLoginQrAlertAction",
     "LtSessionReportAction",
     "LtGuardedPurchaseAction",
@@ -76,7 +77,10 @@ def main() -> None:
     from maa.agent.agent_server import AgentServer
     from maa.toolkit import Toolkit
 
-    Toolkit.init_option("./")
+    if hasattr(Toolkit, "set_log_dir"):
+        Toolkit.set_log_dir("./debug")
+    else:
+        Toolkit.init_option("./")
     register_all_modules()
 
     if len(sys.argv) < 2:

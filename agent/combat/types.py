@@ -86,6 +86,7 @@ class DodgeCommand:
 @dataclass
 class CombatTelemetry:
     active: bool = False
+    started: bool = False
     mode: str = ""
     backend: str = "unknown"
     model_path: str = ""

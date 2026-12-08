@@ -25,6 +25,7 @@
             "[JumpBack]Popup_EventMatchLater",
             "[JumpBack]Popup_TreasureChestTap",
             "[JumpBack]Popup_AutoWheelStop",
+            "[JumpBack]Popup_BackpackFull",
             "[JumpBack]Popup_RewardClaim",
             "[JumpBack]Popup_CumulativeLoginClaim",
             "[JumpBack]Popup_CumulativeLoginClose",
@@ -249,7 +250,7 @@
     },
     "Popup_ConfirmGeneric": {
         "recognition": "OCR",
-        "expected": "我知道了|知道了|好的|^确\\s*认$|^确\\s*定$",
+        "expected": "我知道了|知道了|好的",
         "roi": [
             140,
             620,
@@ -295,7 +296,7 @@
         "custom_action_param": {},
         "max_hit": 1,
         "next": [
-            "Session_InitCombatMode"
+            "Session_InitBudgetCap"
         ],
         "attach": {
             "role": "session_bootstrap"
@@ -320,6 +321,19 @@
         "custom_action": "LtSessionInitAction",
         "custom_action_param": {},
         "max_hit": 1,
+        "attach": {
+            "role": "session_bootstrap"
+        }
+    },
+    "Session_InitBudgetCap": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtSessionInitAction",
+        "custom_action_param": {},
+        "max_hit": 1,
+        "next": [
+            "Session_InitCombatMode"
+        ],
         "attach": {
             "role": "session_bootstrap"
         }

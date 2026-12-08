@@ -71,7 +71,7 @@
         "action": "DoNothing",
         "post_wait_freezes": 350,
         "next": [
-            "Cruise_RunDirector"
+            "Cruise_ParamBuild"
         ],
         "on_error": [
             "Cruise_RecordIncomplete"
@@ -87,7 +87,7 @@
             "build_preset": "hit_tank",
             "battle_timeout_seconds": 300,
             "poll_hz": 6.0,
-            "allow_40_diamond_revive": true,
+            "allow_40_diamond_revive": false,
             "allowed_revive_costs": [
                 20,
                 40
@@ -127,9 +127,26 @@
         "recognition": "OCR",
         "action": "DoNothing"
     },
-    "Helper_DiamondOfferProbe": {
-        "recognition": "Custom",
-        "custom_recognition": "LtDiamondOfferReco",
-        "action": "DoNothing"
+    "Cruise_ParamBuild": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_cruise"
+        },
+        "next": [
+            "Cruise_ParamRevive"
+        ]
+    },
+    "Cruise_ParamRevive": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "LtTaskParamAction",
+        "custom_action_param": {
+            "task": "challenge_cruise"
+        },
+        "next": [
+            "Cruise_RunDirector"
+        ]
     }
 }

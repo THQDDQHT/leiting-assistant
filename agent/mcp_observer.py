@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from agent.core.ui_guards import resolve_asset_path
+
 CLICK_COORD_SPACE = (720, 1280)
 
 
@@ -43,10 +45,18 @@ class ScreenObserver:
         self.adb_address = adb_address
         self.backend = "unconnected"
         self._controller: Any = None
+        self._ocr_resource: Any = None
         self._ocr_tasker: Any = None
         self._capture_lock = threading.Lock()
         self._ocr_lock = threading.Lock()
         self._frame_ids = itertools.count(1)
+
+    def _reset_connection_locked(self) -> None:
+        self._controller = None
+        self.backend = "unconnected"
+        with self._ocr_lock:
+            self._ocr_tasker = None
+            self._ocr_resource = None
 
     def _connect(self) -> None:
         from agent.combat.mumu_fast_io import connect_best_adb_controller
@@ -62,17 +72,40 @@ class ScreenObserver:
 
     def capture(self) -> ScreenFrame:
         with self._capture_lock:
-            if self._controller is None:
-                self._connect()
-            result = self._controller.post_screencap().wait()
-            image = self._controller.cached_image
-            if not result.succeeded or image is None or not image.size:
-                raise RuntimeError("独立截屏失败")
-            if tuple(image.shape[:2]) != CLICK_COORD_SPACE[::-1]:
-                raise RuntimeError(f"游戏画面尺寸异常：{image.shape[:2]}")
-            return ScreenFrame(
-                next(self._frame_ids), datetime.now().astimezone().isoformat(timespec="milliseconds"), image.copy()
-            )
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    if self._controller is None:
+                        self._connect()
+                    result = self._controller.post_screencap().wait()
+                    image = self._controller.cached_image
+                    if not result.succeeded or image is None or not image.size:
+                        raise RuntimeError("独立截屏失败")
+                    if tuple(image.shape[:2]) != CLICK_COORD_SPACE[::-1]:
+                        raise RuntimeError(f"游戏画面尺寸异常：{image.shape[:2]}")
+                    return ScreenFrame(
+                        next(self._frame_ids),
+                        datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                        image.copy(),
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        self._reset_connection_locked()
+                        continue
+                    raise
+            assert last_exc is not None
+            raise last_exc
+
+    def _resolve_resource_bundle(self) -> Path:
+        for candidate in (
+            self.project_root / "assets" / "resource",
+            self.project_root / "resource",
+            resolve_asset_path(),
+        ):
+            if candidate.exists():
+                return candidate
+        return self.project_root / "assets" / "resource"
 
     def recognize(
         self, frame: ScreenFrame, *, roi: list[int] | None = None, expected: str | None = None
@@ -81,14 +114,21 @@ class ScreenObserver:
         from maa.resource import Resource
         from maa.tasker import Tasker
 
+        with self._capture_lock:
+            if self._controller is None:
+                self._connect()
+            ctrl = self._controller
+
         with self._ocr_lock:
-            if self._ocr_tasker is None:
+            if self._ocr_tasker is None or self._ocr_resource is None:
                 resource = Resource()
-                if not resource.post_bundle(str(self.project_root / "assets" / "resource")).wait().succeeded:
-                    raise RuntimeError("独立 OCR 加载资源失败")
+                bundle = self._resolve_resource_bundle()
+                if not resource.post_bundle(str(bundle)).wait().succeeded:
+                    raise RuntimeError(f"独立 OCR 加载资源失败：{bundle}")
                 tasker = Tasker()
-                if not tasker.bind(resource, self._controller):
+                if not tasker.bind(resource, ctrl):
                     raise RuntimeError("独立 OCR 绑定失败")
+                self._ocr_resource = resource
                 self._ocr_tasker = tasker
             params = JOCR(expected=[expected] if expected else [], roi=tuple(roi) if roi else (0, 0, 0, 0))
             detail = self._ocr_tasker.post_recognition("OCR", params, frame.bgr).wait().get()

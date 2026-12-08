@@ -6,18 +6,11 @@ import time
 from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_active_bgr
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller
 
 
 def _resolve_panel_controller(context, controller=None):
-    if controller is not None:
-        return controller
-    ctx_dict = getattr(context, "__dict__", None)
-    if isinstance(ctx_dict, dict) and "_lt_cached_controller" in ctx_dict:
-        return ctx_dict["_lt_cached_controller"]
-    ctrl = context.tasker.controller
-    if isinstance(ctx_dict, dict):
-        ctx_dict["_lt_cached_controller"] = ctrl
-    return ctrl
+    return get_controller(context, controller)
 
 
 class Panel:
@@ -35,8 +28,17 @@ class Panel:
         return [item for item in self.items
                 if x <= item[0] + item[2] / 2 < x+w and y <= item[1] + item[3] / 2 < y+h]
 
-    def find(self, pattern, roi):
+    def find_all(self, pattern, roi):
         hits = [i for i in self.within(roi) if re.fullmatch(pattern, re.sub(r"\s+", "", i[4]))]
+        hits.sort(key=lambda item: (item[1], item[0]))
+        return hits
+
+    def find_first(self, pattern, roi):
+        hits = self.find_all(pattern, roi)
+        return hits[0] if hits else None
+
+    def find(self, pattern, roi):
+        hits = self.find_all(pattern, roi)
         return hits[0] if len(hits) == 1 else None
 
     def click(self, item):
@@ -64,29 +66,36 @@ def claim_activity(context):
             if awaiting:
                 received += 1
                 awaiting = False
-            button = page.find("领取|确定|继续|点击屏幕继续", [90, 650, 540, 560])
+            button = page.find_first("领取|确定|继续|点击屏幕继续", [160, 920, 400, 260])
             if button:
                 page.click(button)
             else:
-                page.controller.post_click(360, 1080).wait()
+                page.controller.post_click(360, 1185).wait()
         elif page.find("活跃战令|新手战令", [220, 157, 284, 80]):
             checked_pass = True
-            claim = page.find("一?键领取|全部领取", [215, 885, 300, 136])
+            claim = page.find_first("一?键领取|全部领取", [215, 885, 300, 136])
             if not clicked_pass and page.warm(claim):
                 page.click(claim)
                 clicked_pass = awaiting = True
-            elif not page.click(page.find("活跃任务", [0, 1155, 165, 125])):
+            elif not page.click(page.find_first("活跃任务", [0, 1155, 165, 125])):
                 break
         elif page.find("活跃任务", [220, 157, 284, 80]):
-            if not checked_pass and page.click(page.find("活跃战令", [145, 1160, 155, 120])):
+            if not checked_pass and page.click(page.find_first("活跃战令", [145, 1160, 155, 120])):
                 time.sleep(.7)
                 continue
-            if page.find("已领取", task_button):
+            if page.find_first("已领取", task_button):
                 SESSION.update_task_evidence("daily_mail_and_rewards", metrics={
                     "活跃度领取回执": received + int(awaiting), "活跃任务": "已领取",
                 })
+                back_btn = page.find_first("返回", [520, 1150, 200, 130])
+                if back_btn:
+                    page.click(back_btn)
+                    time.sleep(.6)
+                elif context is not None:
+                    page.controller.post_click(630, 1225).wait()
+                    time.sleep(.6)
                 return True
-            button = page.find("一?键领取|全部领取|领取", task_button)
+            button = page.find_first("一?键领取|全部领取|领取", task_button)
             if not button:
                 break
             if not page.warm(button):
@@ -94,6 +103,13 @@ def claim_activity(context):
                 SESSION.update_task_evidence("daily_mail_and_rewards", metrics={
                     "活跃度领取回执": received + int(awaiting), "活跃任务": "一键领取已置灰",
                 })
+                back_btn = page.find_first("返回", [520, 1150, 200, 130])
+                if back_btn:
+                    page.click(back_btn)
+                    time.sleep(.6)
+                elif context is not None:
+                    page.controller.post_click(630, 1225).wait()
+                    time.sleep(.6)
                 return True
             if awaiting:
                 break
@@ -134,14 +150,14 @@ def claim_home_rewards(context) -> bool:
                 break
             cur = Panel(context)
             if cur.find("恭喜获得|获得奖励|领取成功", [110, 175, 500, 280]):
-                btn = cur.find("领取|确定|继续", [120, 660, 480, 520])
+                btn = cur.find_first("领取|确定|继续", [180, 960, 360, 160])
                 if btn:
                     cur.click(btn)
                 else:
-                    cur.controller.post_click(360, 1080).wait()
+                    cur.controller.post_click(360, 1185).wait()
                 time.sleep(0.75)
                 continue
-            claim_btn = cur.find("^领\\s*取$", [520, 195, 185, 845])
+            claim_btn = cur.find_first("^领\\s*取$", [520, 195, 185, 845])
             if not claim_btn:
                 break
             cur.click(claim_btn)
@@ -153,11 +169,11 @@ def claim_home_rewards(context) -> bool:
             break
         cur = Panel(context)
         if cur.find("恭喜获得|获得奖励|领取成功", [110, 175, 500, 280]):
-            btn = cur.find("领取|确定|继续", [120, 660, 480, 520])
+            btn = cur.find_first("领取|确定|继续", [180, 960, 360, 160])
             if btn:
                 cur.click(btn)
             else:
-                cur.controller.post_click(360, 1080).wait()
+                cur.controller.post_click(360, 1185).wait()
             time.sleep(0.7)
             continue
         if not cur.find("奖励", [220, 100, 280, 85]):
@@ -166,6 +182,7 @@ def claim_home_rewards(context) -> bool:
         time.sleep(0.6)
     SESSION.update_task_evidence(
         "daily_mail_and_rewards",
+        status="incomplete" if not tabs_checked else None,
         metrics={"首页奖励巡检标签": tabs_checked, "首页奖励领取次数": claimed},
     )
     return True
@@ -346,6 +363,30 @@ def daily_wheel(context):
         report(f"剩余 {left}，单价未确认")
         return True
     diamonds_before = _top_diamonds(first)
+    # 零钻预算或未允许转盘扣钻时，若首抽免费（price == 0），只点一次免费中心按钮，绝不开启自动转盘！
+    if price == 0 and (SESSION.diamonds_remaining_budget < 30 or not SESSION.allows_spend("treasure_wheel")):
+        second_free = Panel(context)
+        offer2 = wheel_offer(second_free)
+        if offer2 and offer2[:2] == (left, 0) and offer2[2] is not None:
+            second_free.click(offer2[2])
+            for _ in range(6):
+                if stop_requested():
+                    break
+                time.sleep(.75)
+                cur = Panel(context)
+                if reward_prompt(cur):
+                    claim = cur.find_first("领取|确定|继续", [180, 960, 360, 200])
+                    if not cur.click(claim):
+                        cur.controller.post_click(360, 1185).wait()
+                    report("已执行每日首次免费转盘（零钻模式，未开启自动续转）", True)
+                    return True
+                after_o = wheel_offer(cur)
+                if after_o and after_o[0] < left:
+                    report("已执行每日首次免费转盘（零钻模式，未开启自动续转）", True)
+                    return True
+        report("免费转盘单次结果待核实")
+        return True
+
     # An automatic batch can continue without the controller. Reserve the full standard price
     # up front, including the triggering spin, even when this spin is discounted.
     reserve_amount = left * 30
@@ -386,9 +427,9 @@ def daily_wheel(context):
                 report("转盘开关状态未核实")
                 return True
             if not toggle_on(page.image,right_x):
-                if right_x == 332:
+                clicked_ok = page.controller.post_click(right_x,1078).wait().succeeded
+                if right_x == 332 and clicked_ok:
                     started = True
-                page.controller.post_click(right_x,1078).wait()
                 time.sleep(.6)
                 page = Panel(context)
             if toggle_on(page.image,right_x) is not True:
@@ -495,11 +536,19 @@ def daily_wheel(context):
                 after_dia = _top_diamonds(end_page)
                 end_offer = wheel_offer(end_page)
                 after_left = end_offer[0] if end_offer and 0 <= end_offer[0] <= left else None
+                if not bag_full and end_offer is not None and end_offer[0] > 0 and toggle_on(end_page.image, 332) is True:
+                    end_page.controller.post_click(332, 1078).wait()
+                    time.sleep(.5)
+                    _cleanup_wheel_modals(context, stop_auto=True)
                 actual = None
                 if diamonds_before is not None and after_dia is not None and 0 <= (diamonds_before - after_dia) <= reserve_amount:
                     actual = diamonds_before - after_dia
                 elif after_left is not None:
-                    spins_done = left - after_left
+                    spins_done = max(0, left - after_left)
+                    actual = 0 if spins_done == 0 else min(reserve_amount, price + max(0, spins_done - 1) * 30)
+                elif diamonds_before is not None and after_dia is not None and after_dia > diamonds_before:
+                    # 转盘中奖回钻导致余额净增时，按已消耗次数上限保守估算核销，避免账本永久卡 pending
+                    spins_done = max(0, left - previous)
                     actual = 0 if spins_done == 0 else min(reserve_amount, price + max(0, spins_done - 1) * 30)
                 if actual is not None:
                     left_tag = after_left if after_left is not None else previous

@@ -6,7 +6,12 @@ from typing import Literal, Sequence
 
 import numpy as np
 
-from agent.core.combat_hud import battle_badge_visible_bgr
+from agent.core.combat_hud import (
+    battle_badge_visible_bgr,
+    detect_boss_bar_bgr,
+    detect_player_hp_bar_present_bgr,
+    estimate_player_hp_ratio_bgr,
+)
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 # 实机 720x1280 战斗 HUD 坐标（F6g_live_battle_720x1280.png 校准）
@@ -74,44 +79,8 @@ def classify_screen_phase(
     return "unknown"
 
 
-def detect_boss_bar_bgr(region_bgr: np.ndarray) -> bool:
-    """检测屏幕上方 BOSS 红色/橙色血条区域是否激活（实测位于 [85, 88, 550, 48]）。"""
-    if region_bgr is None or region_bgr.size == 0 or region_bgr.ndim != 3:
-        return False
-    b = region_bgr[:, :, 0].astype(np.float32)
-    g = region_bgr[:, :, 1].astype(np.float32)
-    r = region_bgr[:, :, 2].astype(np.float32)
-    red_bar = (r > 175) & (g < 105) & (b < 105) & ((r - g) > 75)
-    ratio = float(np.count_nonzero(red_bar)) / float(red_bar.size)
-    return ratio >= 0.03
-
-
-def detect_player_hp_bar_present_bgr(hp_bar_bgr: np.ndarray) -> bool:
-    """判断顶部玩家血条（实测位于 [115, 30, 405, 32]）是否存在亮黄/亮绿/亮红血条像素。"""
-    if hp_bar_bgr is None or hp_bar_bgr.size == 0 or hp_bar_bgr.ndim != 3:
-        return False
-    b = hp_bar_bgr[:, :, 0].astype(np.float32)
-    g = hp_bar_bgr[:, :, 1].astype(np.float32)
-    r = hp_bar_bgr[:, :, 2].astype(np.float32)
-    # 实机血条为高亮度黄绿色 (R>200, G>180, B<120) 或绿/红血条
-    hp_px = ((r > 170) | (g > 150)) & ((np.maximum(r, g) - b) > 55)
-    ratio = float(np.count_nonzero(hp_px)) / float(hp_px.size)
-    return ratio >= 0.12
-
-
-def estimate_player_hp_ratio_bgr(hp_bar_bgr: np.ndarray) -> float:
-    """估算己方血条黄/绿/红填充比例；无法判断时保守返回 1.0。"""
-    if hp_bar_bgr is None or hp_bar_bgr.size == 0 or hp_bar_bgr.ndim != 3:
-        return 1.0
-    b = hp_bar_bgr[:, :, 0].astype(np.float32)
-    g = hp_bar_bgr[:, :, 1].astype(np.float32)
-    r = hp_bar_bgr[:, :, 2].astype(np.float32)
-    bright_col = ((g > 130) | (r > 150)) & ((np.maximum(r, g) - b) > 35)
-    col_active = np.any(bright_col, axis=0)
-    if not np.any(col_active):
-        return 1.0
-    filled_cols = int(np.count_nonzero(col_active))
-    return round(min(1.0, max(0.0, filled_cols / float(hp_bar_bgr.shape[1]))), 3)
+# detect_boss_bar_bgr / detect_player_hp_bar_present_bgr / estimate_player_hp_ratio_bgr
+# 已统一收口至 agent.core.combat_hud 并在此重导出以保持向后兼容。
 
 
 try:
@@ -142,7 +111,7 @@ try:
                 hx, hy, hw, hh = [int(v) for v in hp_roi]
                 hp_crop = img[hy : hy + hh, hx : hx + hw]
                 hp_bar_visible = battle_badge_visible_bgr(img) and detect_player_hp_bar_present_bgr(hp_crop)
-                hp_ratio = estimate_player_hp_ratio_bgr(hp_crop)
+                hp_ratio = estimate_player_hp_ratio_bgr(hp_crop) if hp_bar_visible else 1.0
                 bx, by, bw, bh = [int(v) for v in boss_roi]
                 boss_active = detect_boss_bar_bgr(img[by : by + bh, bx : bx + bw])
 

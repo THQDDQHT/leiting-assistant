@@ -12,9 +12,11 @@ import numpy as np
 from agent.actions.combat_pilot import PilotConfig, run_single_battle
 from agent.actions.session_reporter import capture_task_evidence_image
 from agent.actions.sweep_planner import _collect_ocr_boxes, is_orange_button_active_bgr
+from agent.combat.dodge_planner import DodgeConfig
 from agent.core.ocr_utils import extract_integers
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.cruise_equation_reco import (
     QUALITY_RANK,
     EquationCardCandidate,
@@ -448,9 +450,11 @@ def try_pick_evil_arena_card(
         r"^选\s*择$|确认选择|^确\s*定$|^确\s*认$",
         [col_x, 600, col_w, 175],
     )
+    clicked_confirm = False
     if confirm_hits:
         bx, by, bw, bh, _ = confirm_hits[0]
         controller.post_click(bx + bw // 2, by + bh // 2).wait()
+        clicked_confirm = True
         time.sleep(0.65)
     else:
         # 若该列尚未弹出「选择」（偶发进场动画未落定），补点一次卡面再查正下方「选择」
@@ -466,13 +470,14 @@ def try_pick_evil_arena_card(
         if confirm_hits2:
             bx, by, bw, bh, _ = confirm_hits2[0]
             controller.post_click(bx + bw // 2, by + bh // 2).wait()
+            clicked_confirm = True
             time.sleep(0.65)
-        else:
-            after_cards = _read_three_cards(controller.cached_image)
-            after_joined = "".join(c.text for c in after_cards)
-            if after_joined and after_joined == before_joined:
-                logger.warning("全员恶人[%s]点击卡位 %d (%d,%d) 未出现对应列「选择」按钮，跳过计次（三卡：%s）", kind_tag, chosen.index, cx, cy, card_brief)
-                return False
+    if not clicked_confirm:
+        after_cards = _read_three_cards(controller.cached_image)
+        after_joined = "".join(c.text for c in after_cards)
+        if not after_joined or after_joined == before_joined:
+            logger.warning("全员恶人[%s]点击卡位 %d (%d,%d) 未出现对应列「选择」按钮，跳过计次（三卡：%s）", kind_tag, chosen.index, cx, cy, card_brief)
+            return False
 
     if not is_revenge:
         planner.record_pick(key)
@@ -572,7 +577,7 @@ def _dismiss_arena_popups(context: Any, controller: Any, max_steps: int = 6) -> 
                 continue
             return
         body, _ = ocr_region_texts(context, img, [60, 300, 600, 420])
-        if any(k in "".join(body) for k in ("钻石", "购买", "充值", "元")):
+        if screen_has_spend_risk(body, image=img):
             cancel = _collect_ocr_boxes(context, img, "取\\s*消", [60, 620, 320, 260])
             if cancel:
                 cx, cy, cw, ch, _ = cancel[0]
@@ -580,17 +585,26 @@ def _dismiss_arena_popups(context: Any, controller: Any, max_steps: int = 6) -> 
                 time.sleep(0.8)
                 continue
             break
-        btn = _collect_ocr_boxes(
+        safe_btn = _collect_ocr_boxes(
             context,
             img,
-            r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$|点击屏幕继续|知道了|返回大厅",
+            r"^领\s*取$|^继\s*续$|点击屏幕继续|知道了|返回大厅",
             [80, 660, 560, 560],
         )
-        if btn:
-            bx, by, bw, bh, _ = btn[0]
+        if safe_btn:
+            bx, by, bw, bh, _ = safe_btn[0]
             controller.post_click(bx + bw // 2, by + bh // 2).wait()
             time.sleep(0.9)
             continue
+        conf_btn = _collect_ocr_boxes(context, img, r"^确\s*定$|^确\s*认$", [80, 660, 560, 560])
+        if conf_btn:
+            all_btns = _collect_ocr_boxes(context, img, r"^取\s*消$|^确\s*定$|^确\s*认$", [60, 620, 600, 320])
+            if is_modal_safe_to_confirm(body, image=img, all_boxes=all_btns):
+                bx, by, bw, bh, _ = conf_btn[0]
+                controller.post_click(bx + bw // 2, by + bh // 2).wait()
+                time.sleep(0.9)
+                continue
+            break
         mid, _ = ocr_region_texts(context, img, [80, 180, 560, 520])
         if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "战斗胜利", "战斗失败", "胜利", "失败", "结算", "名次", "声望")):
             controller.post_click(360, 1110).wait()
@@ -621,6 +635,8 @@ def _claim_arena_milestones(context: Any, controller: Any, *, score: int | None 
         if not nums or score < nums[0]:
             continue
         # 跳过已打绿色对勾的格子
+        if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[0] < 310 or img.shape[1] < x + 18:
+            continue
         patch = img[262:302, x - 18 : x + 18].astype(int)
         b, g, r = patch.transpose(2, 0, 1)
         if ((g > 155) & (g - r > 55) & (g - b > 55)).mean() > 0.08:
@@ -659,7 +675,7 @@ try:
             max_matches = max(1, int(param.get("max_matches", 2)))
             battle_timeout_s = float(param.get("battle_timeout_seconds", 1800.0))
             match_wait_s = float(param.get("match_wait_seconds", 60.0))
-            controller = context.tasker.controller
+            controller = get_controller(context)
 
             if not _enter_evil_arena_from_home(context, controller):
                 msg = "全员恶人竞技场当前未开放或入口未出现，已安全跳过"
@@ -705,17 +721,28 @@ try:
                     break
                 time.sleep(1.5)
 
-                # 处理可能的「预设装备失效 / 方案异常 -> 继续战斗」提示，严格只点右侧确认按钮，绝不点修改预设或扣钻按钮
+                # 处理可能的「预设装备失效 / 方案异常 -> 继续战斗」提示，付费提示仅点取消并中止外层循环
+                aborted_pre = False
                 for _ in range(2):
                     controller.post_screencap().wait()
                     pre_img = controller.cached_image
                     pre_txt, _ = ocr_region_texts(context, pre_img, [50, 360, 620, 480])
                     merged_pre = "".join(pre_txt)
-                    if any(k in merged_pre for k in ("钻石", "购买", "充值", "次数不足", "今日已达上限")):
-                        cancel = _collect_ocr_boxes(context, pre_img, "取\\s*消|确\\s*定|知道了", [60, 620, 600, 260])
+                    if screen_has_spend_risk(pre_txt, image=pre_img):
+                        cancel = _collect_ocr_boxes(context, pre_img, "取\\s*消", [60, 620, 320, 260])
                         if cancel:
                             cx, cy, cw, ch, _ = cancel[0]
                             controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        SESSION.add_note("全员恶人匹配前弹出付费提示，已取消并停止")
+                        aborted_pre = True
+                        break
+                    if any(k in merged_pre for k in ("次数不足", "今日已达上限")):
+                        ack = _collect_ocr_boxes(context, pre_img, "取\\s*消|知道了|^确\\s*定$|^确\\s*认$", [60, 620, 600, 260])
+                        if ack:
+                            cx, cy, cw, ch, _ = ack[0]
+                            controller.post_click(cx + cw // 2, cy + ch // 2).wait()
+                        SESSION.add_note("全员恶人今日匹配次数已达上限，安全停止")
+                        aborted_pre = True
                         break
                     if any(k in merged_pre for k in ("预设装备失效", "失效装备", "方案异常", "原晶失效", "继续战斗", "继续出击")):
                         cont = _collect_ocr_boxes(
@@ -729,6 +756,8 @@ try:
                             controller.post_click(cx + cw // 2, cy + ch // 2).wait()
                             time.sleep(1.3)
                             continue
+                    break
+                if aborted_pre:
                     break
 
                 planner = EvilArenaEquationPlanner()
@@ -744,11 +773,19 @@ try:
                     wait_combat_start_seconds=match_wait_s,
                     poll_hz=5.0,
                     cfg=PilotConfig(bomb_enabled=False),  # 全员恶人禁买爆弹
+                    dodge_config=DodgeConfig(bomb_enabled=False),
                     allow_free_revive=True,
                     allow_40_revive=False,
                     custom_equation_handler=_eq_handler,
                 )
                 _dismiss_arena_popups(context, controller, max_steps=10)
+
+                if outcome.result == "cancelled" or stop_requested():
+                    incomplete_reason = f"第 {match_idx} 场收到停止指令中止"
+                    equations_total += outcome.equations_picked
+                    if planner.history:
+                        picked_summary.append(f"局{match_idx}:" + "→".join(planner.history[:12]))
+                    break
 
                 if not outcome.started:
                     # 匹配超时：尝试点「取消匹配」并安全结束
@@ -758,7 +795,8 @@ try:
                         cx, cy, cw, ch, _ = cancel_q[0]
                         controller.post_click(cx + cw // 2, cy + ch // 2).wait()
                         time.sleep(1.0)
-                    SESSION.add_note(f"全员恶人第 {match_idx} 场匹配超时或未开战（{outcome.note}），已停止")
+                    incomplete_reason = f"第 {match_idx} 场匹配超时或未开战（{outcome.note}）"
+                    SESSION.add_note(f"全员恶人{incomplete_reason}，已停止")
                     break
 
                 if outcome.result in ("timeout", "cancelled", "awaiting_confirmation"):
@@ -783,7 +821,9 @@ try:
             if in_lobby_after:
                 milestones_claimed += _claim_arena_milestones(context, controller, score=score_after)
                 controller.post_screencap().wait()
-                score_after = _read_arena_score(context, controller.cached_image) or score_after
+                fresh_score = _read_arena_score(context, controller.cached_image)
+                if fresh_score is not None:
+                    score_after = fresh_score
             ev_img = capture_task_evidence_image(controller, TASK, "done")
 
             # 返回首页

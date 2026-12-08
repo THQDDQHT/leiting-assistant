@@ -15,6 +15,7 @@ from agent.combat.dodge_planner import DodgeConfig
 from agent.core.ocr_utils import extract_integers
 from agent.core.runtime_state import SESSION
 from agent.core.stop import stop_requested
+from agent.core.ui_guards import get_controller, is_modal_safe_to_confirm, screen_has_spend_risk
 from agent.recognitions.diamond_price_reco import ocr_region_texts
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def _dismiss_star_popups(context: Any, controller: Any, max_steps: int = 5) -> N
         if _is_star_tower_page(context, img):
             return
         body, _ = ocr_region_texts(context, img, [60, 340, 600, 360])
-        if any(k in "".join(body) for k in ("钻石", "购买", "充值", "元")):
+        if screen_has_spend_risk(body, image=img):
             cancel = _collect_ocr_boxes(context, img, "取\\s*消", [60, 620, 320, 260])
             if cancel:
                 cx, cy, cw, ch, _ = cancel[0]
@@ -78,17 +79,26 @@ def _dismiss_star_popups(context: Any, controller: Any, max_steps: int = 5) -> N
                 time.sleep(0.8)
                 continue
             break
-        btn = _collect_ocr_boxes(
+        safe_btn = _collect_ocr_boxes(
             context,
             img,
-            r"^领\s*取$|^确\s*定$|^确\s*认$|^继\s*续$|点击屏幕继续|知道了",
+            r"^领\s*取$|^继\s*续$|点击屏幕继续|知道了",
             [80, 660, 560, 560],
         )
-        if btn:
-            bx, by, bw, bh, _ = btn[0]
+        if safe_btn:
+            bx, by, bw, bh, _ = safe_btn[0]
             controller.post_click(bx + bw // 2, by + bh // 2).wait()
             time.sleep(0.9)
             continue
+        conf_btn = _collect_ocr_boxes(context, img, r"^确\s*定$|^确\s*认$", [80, 660, 560, 560])
+        if conf_btn:
+            all_btns = _collect_ocr_boxes(context, img, r"^取\s*消$|^确\s*定$|^确\s*认$", [60, 620, 600, 320])
+            if is_modal_safe_to_confirm(body, image=img, all_boxes=all_btns):
+                bx, by, bw, bh, _ = conf_btn[0]
+                controller.post_click(bx + bw // 2, by + bh // 2).wait()
+                time.sleep(0.9)
+                continue
+            break
         mid, _ = ocr_region_texts(context, img, [80, 180, 560, 520])
         if any(k in "".join(mid) for k in ("恭喜获得", "获得奖励", "战斗胜利", "战斗失败", "通关成功", "挑战成功", "挑战失败")):
             controller.post_click(360, 1100).wait()
@@ -115,7 +125,7 @@ try:
             param = json.loads(argv.custom_action_param or "{}") or {}
             max_battles = max(1, int(param.get("max_battles_per_run", 3)))
             battle_timeout_s = float(param.get("battle_timeout_seconds", 210.0))
-            controller = context.tasker.controller
+            controller = get_controller(context)
 
             controller.post_screencap().wait()
             img = controller.cached_image
@@ -136,7 +146,9 @@ try:
 
             # 1) 领取每日免费 5 个逐星信标（实测中心按钮位于 (360, 845)）
             center_txt, _ = ocr_region_texts(context, img, [275, 795, 175, 110])
-            if _has_beacon_red_dot_bgr(img) or any(re.search(r"[xX×]\s*5|领取", t) for t in center_txt):
+            center_merged = "".join(center_txt)
+            had_red_dot = _has_beacon_red_dot_bgr(img)
+            if had_red_dot or ("已领" not in center_merged and any(re.search(r"[xX×]\s*5|^领\s*取$", t.strip()) for t in center_txt)):
                 controller.post_click(360, 845).wait()
                 time.sleep(1.0)
                 _dismiss_star_popups(context, controller, max_steps=4)
@@ -144,10 +156,11 @@ try:
                 _, beacons_after_claim = _read_star_tower_state(context, controller.cached_image)
                 if (
                     (beacons_before is not None and beacons_after_claim is not None and beacons_after_claim > beacons_before)
-                    or not _has_beacon_red_dot_bgr(controller.cached_image)
+                    or (had_red_dot and not _has_beacon_red_dot_bgr(controller.cached_image))
                 ):
                     beacons_claimed = True
-                    beacons_before = beacons_after_claim
+                    if beacons_after_claim is not None:
+                        beacons_before = beacons_after_claim
 
             # 2) 逐层爬塔（激进护盾/爆弹配置 + 遇战败即停）
             aggressive_dodge = DodgeConfig(
@@ -241,8 +254,8 @@ try:
                         cur_floor is not None and nxt_floor is not None and nxt_floor > cur_floor
                     ):
                         wins += 1
-                    elif cur_floor is not None and nxt_floor == cur_floor:
-                        stop_reason = f"第 {cur_floor} 阶未突破，停止继续重试"
+                    elif nxt_floor is None or (cur_floor is not None and nxt_floor <= cur_floor):
+                        stop_reason = f"第 {cur_floor} 阶未确认突破（当前读数 {nxt_floor}），停止继续重试"
                         break
                 else:
                     stop_reason = f"战斗结束状态 {outcome.result}"
@@ -266,7 +279,13 @@ try:
                 f"爬塔 {battles_done} 场（突破 {wins} 阶：{floor_before}阶->{floor_after}阶，"
                 f"信标 {beacons_after}）{reason_tag}"
             )
-            status = "completed" if (beacons_claimed or battles_done > 0) else "skipped"
+            had_error = stop_requested() or ("未进入" in stop_reason) or ("战斗结束状态" in stop_reason)
+            if had_error:
+                status = "incomplete"
+            elif beacons_claimed or battles_done > 0:
+                status = "completed"
+            else:
+                status = "skipped"
             SESSION.add_note(f"逐星长阶：{msg}")
             SESSION.update_task_evidence(
                 TASK,
